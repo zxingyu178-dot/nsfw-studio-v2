@@ -25,6 +25,7 @@ function renderView(overrides: Partial<React.ComponentProps<typeof GalleryGroupV
     hasNext: false,
     page: 1,
     onApplyJobFilter: vi.fn(),
+    onPreview: vi.fn(),
     onReviewJob: vi.fn(),
     onLoadMore: vi.fn(),
     ...overrides,
@@ -88,4 +89,29 @@ describe('GalleryGroupView', () => {
     expect(onReviewJob).toHaveBeenCalledWith(group.job_id)
     expect(onApplyJobFilter).not.toHaveBeenCalled()
   })
+
+  it('任务卡片可键盘聚焦，Enter/Space 应用筛选且内部按钮不误触', () => {
+    const onApplyJobFilter = vi.fn()
+    const onReviewJob = vi.fn()
+    renderView({ onApplyJobFilter, onReviewJob })
+
+    const card = screen.getByRole('button', { name: /按 Enter 查看该任务/ })
+    expect(card).toHaveAttribute('tabindex', '0')
+
+    fireEvent.keyDown(card, { key: 'Enter' })
+    expect(onApplyJobFilter).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(card, { key: ' ' })
+    expect(onApplyJobFilter).toHaveBeenCalledTimes(2)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: '开始审核' }), { key: 'Enter' })
+    expect(onApplyJobFilter).toHaveBeenCalledTimes(2)
+    expect(onReviewJob).not.toHaveBeenCalled()
+  })
+})
+
+it('opens the clicked batch thumbnail without changing the batch filter', () => {
+  const { props } = renderView()
+  fireEvent.click(screen.getByRole('button', { name: '查看批次大图 2' }))
+  expect(props.onPreview).toHaveBeenCalledWith(group.preview_image_ids!.slice(0, 4), 1)
+  expect(props.onApplyJobFilter).not.toHaveBeenCalled()
 })

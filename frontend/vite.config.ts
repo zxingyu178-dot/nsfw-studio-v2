@@ -10,7 +10,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
+      // Filter development traffic is intercepted by synthetic fixtures only.
+      '^/api(?!/filter(?:/|$))': {
         target: apiTarget,
         changeOrigin: true,
       },

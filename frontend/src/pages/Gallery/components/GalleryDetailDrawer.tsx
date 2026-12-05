@@ -17,6 +17,7 @@ import {
   MODULE_LABEL,
   imageContentUrl,
   jobSourceDisplayLabel,
+  jobSourceFilterValue,
   normalizeImageStatus,
   shortJobId,
   snapshotModelName,
@@ -31,6 +32,11 @@ import {
   type WorkbenchSnapshot,
 } from '../../../types/workbench'
 import { emptyWorkbenchSnapshot } from '../../../stores/workbenchStore'
+import {
+  promptLinkLabel,
+  resolveImageTime,
+  usePromptLink,
+} from '../../../components/imageMeta'
 
 /**
  * Phase 0.12 Task9：图片详情抽屉（从 GalleryPage 抽取，行为不变）。
@@ -49,12 +55,18 @@ export interface GalleryDetailDrawerProps {
   onDeleted: () => void
   /** 按当前图片的实际底模筛选图库（原始文件名；缺省时不显示入口）。 */
   onFilterModel?: (model: string) => void
+  /** 只看此任务：跳到同一 Job 的全部产出（与手机「同任务」同口径）。 */
+  onFilterJob?: (jobId: string) => void
+  /** 只看此提交来源：AI 提交 / 网页提交 / 续跑（与图库「提交」筛选同口径）。 */
+  onFilterSubmitSource?: (source: 'ai' | 'web' | 'resume') => void
+  /** 只看同提示词版本：跳到该版本产出的全部图片（与手机图库同口径）。 */
+  onFilterPromptVersion?: (promptId: string, versionId: string) => void
 }
 
 export function GalleryDetailDrawer({
   image, onClose, onUpdated, onSelectImage,
   onUseAsInput, onReviewStart, onFavoriteStart, onPreviewLightbox, onDeleted,
-  onFilterModel,
+  onFilterModel, onFilterJob, onFilterSubmitSource, onFilterPromptVersion,
 }: GalleryDetailDrawerProps) {
   const navigate = useNavigate()
   const [job, setJob] = useState<JobDTO | null>(null)
@@ -274,6 +286,10 @@ export function GalleryDetailDrawer({
   const modelValue = job ? snapshotModelValue(job) : null
   const model = job ? snapshotModelName(job) : null
   const submitSource = job ? jobSourceDisplayLabel(job.source) : null
+  const submitSourceValue = job ? jobSourceFilterValue(job.source) : null
+  const promptLink = usePromptLink(job)
+  const promptLabel = promptLinkLabel(promptLink)
+  const imageTime = resolveImageTime(image, job)
 
   return (
     <Drawer
@@ -303,14 +319,42 @@ export function GalleryDetailDrawer({
             <dd className="gal-field-value--mono">{image.width} × {image.height}</dd>
             <dt>Seed</dt>
             <dd className="gal-field-value--mono">{image.seed ?? '—'}</dd>
-            <dt>生成时间</dt>
-            <dd className="gal-field-value--mono">{formatDateTime(image.created_at)}</dd>
+            <dt>{imageTime.label}</dt>
+            <dd className="gal-field-value--mono">{formatDateTime(imageTime.value)}</dd>
             <dt>来源</dt>
             <dd className="gal-field-value--mono gal-detail-source">
               <span>{sourceModule ? MODULE_LABEL[sourceModule] ?? sourceModule : IMAGE_SOURCE_LABEL[image.source] ?? image.source}</span>
               <span aria-hidden="true">/</span>
               <span>{image.job_id ? shortJobId(image.job_id) : '外部导入'}</span>
+              {image.job_id && onFilterJob && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="gal-filter-model-btn"
+                  onClick={() => onFilterJob(image.job_id as string)}
+                >
+                  只看此任务
+                </Button>
+              )}
             </dd>
+            {promptLabel && (
+              <>
+                <dt>提示词</dt>
+                <dd className="gal-detail-source">
+                  <span>{promptLabel}</span>
+                  {promptLink?.versionId && onFilterPromptVersion && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="gal-filter-model-btn"
+                      onClick={() => onFilterPromptVersion(promptLink.promptId, promptLink.versionId as string)}
+                    >
+                      只看此版本
+                    </Button>
+                  )}
+                </dd>
+              </>
+            )}
             <dt>类型</dt>
             <dd>{IMAGE_KIND_LABEL[image.kind] ?? image.kind}</dd>
             <dt>提交来源</dt>
@@ -319,6 +363,16 @@ export function GalleryDetailDrawer({
               {job?.source === 'agent' || job?.source === 'doubao' ? (
                 <span className="gal-ai-badge">AI</span>
               ) : null}
+              {submitSourceValue && onFilterSubmitSource && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="gal-filter-model-btn"
+                  onClick={() => onFilterSubmitSource(submitSourceValue)}
+                >
+                  只看「{submitSource}」
+                </Button>
+              )}
             </dd>
             <dt>底模</dt>
             <dd className="gal-field-value--mono">

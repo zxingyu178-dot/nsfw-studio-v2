@@ -13,7 +13,20 @@ interface AssetCardProps {
 /** 单个素材卡片：缩略图 / 名称 / 收藏 / 归档 / tags。点击打开详情抽屉。 */
 export function AssetCard({ asset, onOpen }: AssetCardProps) {
   return (
-    <article className="as-card" onClick={() => onOpen(asset.id)}>
+    <article
+      className="as-card"
+      role="button"
+      tabIndex={0}
+      aria-label={`素材 ${asset.name}${asset.archived ? ' · 已归档' : ''}；按 Enter 查看详情`}
+      onClick={() => onOpen(asset.id)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen(asset.id)
+        }
+      }}
+    >
       <div className="as-card__thumb">
         {asset.current_version?.preview_path ? (
           <img src={assetPreviewUrl(asset.id)} alt={asset.name} loading="lazy" />

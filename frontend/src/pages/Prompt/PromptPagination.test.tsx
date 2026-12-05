@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { configure } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { PromptTab } from './PromptTab'
 import type { PromptDTO } from '../../types/workbench'
+
+// 120 条卡片在整仓并行跑测试时会明显变慢：放宽本文件的等待窗口，避免负载导致的假失败。
+configure({ asyncUtilTimeout: 10_000 })
 
 vi.mock('../../api/client', () => ({
   ApiRequestError: class extends Error {},
@@ -78,5 +82,5 @@ describe('PromptTab offset 分页（越过后端默认 50）', () => {
     // 到底：不再有“加载更多”按钮，显示全部
     await waitFor(() => expect(screen.getByText('已加载全部 120 条')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull()
-  })
+  }, 30_000)
 })

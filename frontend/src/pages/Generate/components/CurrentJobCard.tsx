@@ -8,6 +8,7 @@ import {
   type JobDTO,
 } from '../../../types/workbench'
 import { overallProgress, stageProgressLines, jobErrorText } from '../../../utils/jobProgress'
+import { JobPromptSource } from './JobPromptSource'
 
 /**
  * 当前任务卡片（规范 §五十三）：状态徽标 / Prompt 摘要 / 进度 / 分阶段 / 模块 / 耗时 / 操作。
@@ -41,6 +42,8 @@ export function CurrentJobCard({ job, busy }: { job: JobDTO; busy: boolean }) {
       <p className="wb-job__title" title={excerpt}>
         {excerpt.length > 28 ? `${excerpt.slice(0, 28)}…` : excerpt}
       </p>
+      {/* 提示词库来源：队列 running 摘要带回名称/版本时可跳转图库；无来源不占位。 */}
+      <JobPromptSource job={job} className="wb-job__prompt" />
       <ProgressBar value={progress / 100} ariaLabel="任务进度" />
       {stageLines.length > 0 ? (
         <ul className="wb-stages" aria-label="分阶段进度">

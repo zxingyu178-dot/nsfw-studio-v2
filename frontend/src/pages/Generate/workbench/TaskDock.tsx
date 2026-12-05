@@ -7,6 +7,7 @@ import { Badge, Button, StatusBadge, Tooltip } from '../../../components/ui'
 import { IconButton, IconCancel, IconChevronDown, IconPause, IconResume } from '../../../components/ui/ui3'
 import { cancelJob, pauseJob, pauseQueue, resumeJob, resumeQueue, useJobStore } from '../../../stores/jobStore'
 import { MODULE_LABEL, shortJobId, snapshotModelName, type JobDTO } from '../../../types/workbench'
+import { JobPromptSource } from '../components/JobPromptSource'
 import { QueuePanel } from '../components/QueuePanel'
 import { hudSnapshot } from './workbenchProgress'
 import { toggleDock, useWorkbenchLayout } from './workbenchLayout'
@@ -142,6 +143,8 @@ function CompactCurrentJob({
       <p className="wb-job__title" title={excerpt}>
         {excerpt.length > 32 ? `${excerpt.slice(0, 32)}…` : excerpt}
       </p>
+      {/* 与完整当前任务卡片同口径：队列 running 摘要带回提示词来源时显示并可跳转。 */}
+      <JobPromptSource job={job} className="wb-job__prompt" />
       {model && <p className="wb-job__meta">底模 {model}</p>}
       <div className="wb-job__actions">
         {job.status === 'RUNNING' && !job.pause_requested && (

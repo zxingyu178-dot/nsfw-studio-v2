@@ -1,0 +1,12 @@
+.filter-tool { max-width: 48rem; }
+.filter-tool nav { display: flex; flex-wrap: wrap; gap: 1rem; margin: 1rem 0; }
+.filter-tool nav a { padding: .5rem 0; color: var(--fg-muted); }
+.filter-tool nav a.active { color: var(--fg); border-bottom: 2px solid currentColor; }
+.filter-tool__panel { padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.filter-tool__panel h2 { font-size: 1rem; margin: 0 0 1rem; }
+.filter-tool form, .filter-tool label { display: grid; gap: .6rem; }
+.filter-tool form button { justify-self: start; }
+.filter-tool textarea { min-width: 0; resize: vertical; }
+.filter-tool dl { display: grid; grid-template-columns: auto 1fr; gap: .5rem 1rem; }
+.filter-tool dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.filter-tool output { display: block; margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -7,6 +7,7 @@ import shutil
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
@@ -15,6 +16,7 @@ from app.core.errors import ValidationError
 from app.engine.base import EngineError
 from app.engine.factory import resolve_workflow_modules
 from app.engine.release import ensure_modules_released
+from app.models import Prompt, PromptVersion
 from app.schemas.job import (
     HistoryEntryResponse,
     HistoryResponse,
@@ -80,13 +82,89 @@ def check_disk_space(request: Request) -> str:
     return "ok"
 
 
-def queue_response_payload(queue: dict, worker: dict) -> QueueResponse:
+def _job_prompt_ref(job) -> tuple[str | None, str | None]:
+    """从 Job 工作台快照读取提示词归属；损坏快照 / 旧任务返回 (None, None)。"""
+    try:
+        workbench = json.loads(job.workbench_snapshot_json or "{}")
+    except (TypeError, ValueError):
+        return None, None
+    if not isinstance(workbench, dict):
+        return None, None
+    prompt_id = workbench.get("source_prompt_id")
+    version_id = workbench.get("source_prompt_version_id")
+    prompt_id = prompt_id.strip() if isinstance(prompt_id, str) and prompt_id.strip() else None
+    version_id = version_id.strip() if isinstance(version_id, str) and version_id.strip() else None
+    return prompt_id, version_id
+
+
+def _queue_prompt_labels(
+    session: Session, jobs: list,
+) -> dict[str, tuple[str, int | None, str | None, str | None]]:
+    """批量解析队列任务的提示词名称 / 版本号与可跳转 ID；只读，悬空或跨 Prompt 版本不猜。"""
+    refs = {job.id: _job_prompt_ref(job) for job in jobs}
+    prompt_ids = {prompt_id for prompt_id, _ in refs.values() if prompt_id}
+    if not prompt_ids:
+        return {}
+    version_ids = {version_id for _, version_id in refs.values() if version_id}
+    names = {
+        prompt_id: name.strip()
+        for prompt_id, name in session.execute(
+            select(Prompt.id, Prompt.name).where(Prompt.id.in_(prompt_ids))
+        ).all()
+        if isinstance(name, str) and name.strip()
+    }
+    versions = {}
+    if version_ids:
+        versions = {
+            version_id: (prompt_id, version_no)
+            for version_id, prompt_id, version_no in session.execute(
+                select(PromptVersion.id, PromptVersion.prompt_id, PromptVersion.version_no)
+                .where(PromptVersion.id.in_(version_ids))
+            ).all()
+        }
+    labels: dict[str, tuple[str, int | None, str | None, str | None]] = {}
+    for job_id, (prompt_id, version_id) in refs.items():
+        name = names.get(prompt_id) if prompt_id else None
+        if not name:
+            continue
+        version = versions.get(version_id) if version_id else None
+        if version and version[0] == prompt_id:
+            # 版本确实属于该 Prompt：名称、版本号与两个 ID 一起返回，供前端跳图库版本筛选。
+            labels[job_id] = (name, version[1], prompt_id, version_id)
+        else:
+            # 版本缺失或跨 Prompt：只给名称，不提供可跳转 ID，避免误跳。
+            labels[job_id] = (name, None, None, None)
+    return labels
+
+
+def queue_response_payload(queue: dict, worker: dict, session: Session) -> QueueResponse:
     """队列响应：running 保留完整快照（HUD/进度需要），queued/paused 用轻量摘要。"""
+    jobs = [*queue["queued"], *queue["paused"]]
+    labels = _queue_prompt_labels(session, jobs)
+
+    def summary(job):
+        name, version_no, prompt_id, version_id = labels.get(job.id, (None, None, None, None))
+        return queue_job_summary(
+            job, prompt_name=name, prompt_version_no=version_no,
+            prompt_id=prompt_id, prompt_version_id=version_id,
+        )
+
+    running = None
+    if queue["running"]:
+        # 正在生成的任务同样带出提示词溯源，桌面当前任务卡片可确认 AI 提交的是哪一版。
+        name, version_no, prompt_id, version_id = _queue_prompt_labels(
+            session, [queue["running"]],
+        ).get(queue["running"].id, (None, None, None, None))
+        running = job_response(
+            queue["running"], prompt_name=name, prompt_version_no=version_no,
+            prompt_id=prompt_id, prompt_version_id=version_id,
+        )
+
     return QueueResponse(
         worker=worker,
-        running=job_response(queue["running"]) if queue["running"] else None,
-        queued=[queue_job_summary(job) for job in queue["queued"]],
-        paused=[queue_job_summary(job) for job in queue["paused"]],
+        running=running,
+        queued=[summary(job) for job in queue["queued"]],
+        paused=[summary(job) for job in queue["paused"]],
     )
 
 
@@ -232,7 +310,7 @@ def resume_remaining(job_id: str, request: Request, session: Session = Depends(g
 def get_queue(request: Request, session: Session = Depends(get_session)) -> QueueResponse:
     queue = job_service.get_queue(session)
     worker = request.app.state.worker
-    return queue_response_payload(queue, worker.status() if worker else {"running": False})
+    return queue_response_payload(queue, worker.status() if worker else {"running": False}, session)
 
 
 @router.post("/queue/clear-stale", summary="清理陈旧任务/清空排队（用户显式触发）")
@@ -247,7 +325,7 @@ def reorder_queue(
 ) -> QueueResponse:
     job_service.reorder_queue(session, body.ordered_job_ids)
     queue = job_service.get_queue(session)
-    return queue_response_payload(queue, {"running": True})
+    return queue_response_payload(queue, {"running": True}, session)
 
 
 @router.post("/queue/pause", response_model=QueueResponse, summary="全局暂停队列（当前图安全完成后暂停，后续任务不再开始）")
@@ -262,7 +340,7 @@ def pause_queue(request: Request, session: Session = Depends(get_session)) -> Qu
             except ValidationError:
                 pass  # 暂停瞬间当前张已完成/终态——无需再置 pause_requested
     queue = job_service.get_queue(session)
-    return queue_response_payload(queue, worker.status() if worker else {"running": False})
+    return queue_response_payload(queue, worker.status() if worker else {"running": False}, session)
 
 
 @router.post("/queue/resume", response_model=QueueResponse, summary="恢复队列（自动暂停或手动暂停后继续）")
@@ -277,7 +355,7 @@ def resume_queue(request: Request, session: Session = Depends(get_session)) -> Q
         except ValidationError:
             pass  # target 已不在 PAUSED（如已完成/取消）——仅清 flag 即可
     queue = job_service.get_queue(session)
-    return queue_response_payload(queue, worker.status() if worker else {"running": False})
+    return queue_response_payload(queue, worker.status() if worker else {"running": False}, session)
 
 
 @router.get("/engine/status", summary="引擎健康状态（真实 Engine，独立于 Studio 状态）")

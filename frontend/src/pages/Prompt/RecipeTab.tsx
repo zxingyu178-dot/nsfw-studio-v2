@@ -90,7 +90,17 @@ export function RecipeTab() {
             <article
               key={recipe.id}
               className="pp-card"
+              role="button"
+              tabIndex={0}
+              aria-label={`配方 ${recipe.name}${recipe.archived ? ' · 已归档' : ''}；按 Enter 查看详情`}
               onClick={() => setDrawer({ open: true, recipe })}
+              onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setDrawer({ open: true, recipe })
+                }
+              }}
             >
               <header className="pp-card__head">
                 <h3 className="pp-card__title">

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { configure, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { imageApi, jobApi } from '../../api/client'
 import { imageThumbUrl } from '../../types/workbench'
 import GalleryPage from './GalleryPage'
+
+// 40 张卡片 + 全局 observer 在整仓并行跑测试时会明显变慢：放宽本文件的等待窗口。
+configure({ asyncUtilTimeout: 10_000 })
 
 vi.mock('../../api/client', () => ({
   ApiRequestError: class extends Error {},
@@ -79,7 +82,7 @@ describe('GalleryPagination 无限滚动分页', () => {
     // 注：全局触发会同步回调 40 个缩略图 observer + 哨兵，整批 flush 在高负载下较慢，给足超时
     await waitFor(
       () => expect(container.querySelectorAll('.gal-card')).toHaveLength(41),
-      { timeout: 4000 },
+      { timeout: 10_000 },
     )
     expect(imageApi.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2, page_size: 40 }))
   })

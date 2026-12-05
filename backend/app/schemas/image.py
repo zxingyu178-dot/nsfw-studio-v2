@@ -139,6 +139,10 @@ class ImageResponse(BaseModel):
     # 列表接口按 job 批量回填；其它接口默认 None，不改变既有合同。
     series: str | None = None
     series_ref: str | None = None
+    # 列表接口按 job 批量回填：原任务底模（快照）与提交来源（web/resume/agent/doubao）。
+    # 其它接口默认 None，不改变既有合同。
+    model: str | None = None
+    job_source: str | None = None
 
 
 class ImageListResponse(BaseModel):

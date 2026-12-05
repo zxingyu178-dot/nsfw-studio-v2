@@ -52,6 +52,7 @@
   flex-direction: column;
 }
 .pp-card:hover { border-color: var(--accent); }
+.pp-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pp-card__head {
   display: flex;
   align-items: center;

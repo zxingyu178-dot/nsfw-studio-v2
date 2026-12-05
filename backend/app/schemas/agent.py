@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # AI 直提未显式给出负向提示词时的统一默认；与 CLI --negative 默认保持一致。
 AGENT_DEFAULT_NEGATIVE_PROMPT = (
@@ -66,7 +66,18 @@ class AgentJobRequest(BaseModel):
     # 保留未知字段以便显式识别已下线参数（如 upscale），绝不静默忽略。
     model_config = ConfigDict(extra="allow")
 
-    prompt: str = Field(min_length=1, max_length=10000, description="正向 Prompt（最终文本）")
+    prompt: str | None = Field(
+        default=None, min_length=1, max_length=10000,
+        description="正向 Prompt（最终文本）；与 prompt_id 二选一",
+    )
+    prompt_id: str | None = Field(
+        default=None, max_length=64,
+        description="可选：按已有提示词提交；不传 prompt 时由服务端读取该提示词版本内容",
+    )
+    prompt_version_id: str | None = Field(
+        default=None, max_length=64,
+        description="可选：引用的提示词版本；不传=该提示词当前版本",
+    )
     negative_prompt: str | None = Field(
         default=None, max_length=8000,
         description="负向 Prompt；不传=服务器统一默认，传空字符串=显式不使用负向提示词",
@@ -148,3 +159,28 @@ class AgentJobRequest(BaseModel):
         if "/" in model or "\\" in model:
             raise ValueError("model 不得包含路径，只填 ComfyUI /models/checkpoints 中的文件名")
         return model
+
+    @field_validator("prompt_id", "prompt_version_id")
+    @classmethod
+    def _strip_prompt_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("提示词 ID 不能为空字符串或纯空白")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_prompt_source(self) -> "AgentJobRequest":
+        """prompt 与 prompt_id 二选一：引用模式由服务端读取版本内容，避免文本漂移。"""
+        if self.prompt_version_id is not None and self.prompt_id is None:
+            raise ValueError("prompt_version_id 必须与 prompt_id 一起使用")
+        has_text = bool((self.prompt or "").strip())
+        if self.prompt_id is not None:
+            if has_text:
+                raise ValueError("prompt 与 prompt_id 只能二选一")
+            if self.negative_prompt is not None:
+                raise ValueError("引用 prompt_id 时不能覆盖 negative_prompt，请使用提示词版本内容")
+        elif not has_text:
+            raise ValueError("prompt 或 prompt_id 至少提供一个")
+        return self

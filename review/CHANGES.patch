@@ -1,0 +1,636 @@
+--- a/frontend/src/app/app.css
++++ b/frontend/src/app/app.css
+@@ -224,7 +224,7 @@
+     grid-row: 2;
+     grid-column: 1;
+     display: grid;
+-    grid-template-columns: repeat(2, minmax(0, 1fr));
++    grid-template-columns: repeat(3, minmax(0, 1fr));
+     padding: 2px 4px max(2px, env(safe-area-inset-bottom));
+     border-inline-end: 0;
+     border-top: 1px solid var(--border);
+@@ -279,8 +279,70 @@
+  .topnav { height:48px; background:var(--surface-1); }
+ }
+ 
+-.nav-rail__tools { display:none; }
+-@media(min-width:901px) { .nav-rail__tools { display:grid; gap:3px; border-top:1px solid var(--border); padding-top:10px; margin-top:12px; } }
++.nav-rail .nav-rail__more-toggle { display: none; }
++
++@media (min-width: 901px) {
++  .nav-rail__tools {
++    display: grid;
++    gap: 3px;
++    border-top: 1px solid var(--border);
++    padding-top: 10px;
++    margin-top: 12px;
++  }
++}
++
++@media (max-width: 900px) {
++  .nav-rail { overflow-y: visible; }
++  .nav-rail__more { position: relative; }
++
++  .nav-rail .nav-rail__more-toggle {
++    display: grid;
++    width: 100%;
++    border: 0;
++    background: transparent;
++    font-family: inherit;
++    cursor: pointer;
++  }
++
++  .nav-rail__more:has([aria-current='page']) .nav-rail__more-toggle,
++  .nav-rail__more-toggle[aria-expanded='true'] {
++    color: var(--accent-strong);
++    background: var(--accent-bg);
++  }
++
++  .nav-rail__tools {
++    display: none;
++    position: absolute;
++    inset-block-start: 0;
++    inset-inline-start: calc(100% + 6px);
++    width: min(200px, calc(100vw - 24px));
++    max-height: min(300px, 54dvh);
++    overflow: auto;
++    gap: 3px;
++    padding: 6px;
++    border: 1px solid var(--border);
++    border-radius: var(--radius-lg);
++    background: var(--surface-1);
++    box-shadow: 0 8px 24px #0004;
++  }
++
++  .nav-rail__more[data-expanded='true'] .nav-rail__tools { display: grid; }
++
++  .nav-rail__tools .nav-rail__link {
++    display: flex;
++    align-items: center;
++    gap: 8px;
++    min-height: 40px;
++    padding-inline: 10px;
++  }
++}
++
++@media (max-width: 720px) {
++  .nav-rail__tools {
++    inset-block: auto calc(100% + 6px);
++    inset-inline: auto 0;
++  }
++}
+ 
+ .production-canvas { display:none; }
+ .gal-toolbar__advanced { position:relative; }
+--- a/frontend/src/components/TopNav.tsx
++++ b/frontend/src/components/TopNav.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useState } from 'react'
++import { useEffect, useId, useRef, useState } from 'react'
+ import { NavLink, useLocation } from 'react-router-dom'
+ import { getHealth } from '../api/client'
+ import { useJobStore } from '../stores/jobStore'
+@@ -6,7 +6,7 @@
+ import { hudSnapshot } from '../pages/Generate/workbench/workbenchProgress'
+ import { ThemeToggle } from './ThemeToggle'
+ import { PowerControl } from './PowerMenu'
+-import { IconGrid } from './ui/icons'
++import { IconChevronDown, IconGrid } from './ui/icons'
+ import { IconHome, IconQuote, IconSettings, IconSpark, StatusPill, type StatusTone } from './ui/ui3'
+ 
+ import { EngineControlPopover } from './EngineControlPopover'
+@@ -16,8 +16,23 @@
+   { to: '/gallery', label: '图库', Icon: IconGrid },
+ ]
+ 
++const TOOL_ITEMS = [
++  { to: '/generate', label: '手动出图', Icon: IconSpark },
++  { to: '/prompts', label: '词库与历史', Icon: IconQuote },
++  { to: '/assets', label: '素材', Icon: IconGrid },
++  { to: '/settings', label: '设置', Icon: IconSettings },
++]
++
+ export function NavigationRail() {
+   const { queue, snapshotFailed } = useJobStore()
++  const [toolsOpen, setToolsOpen] = useState(false)
++  const toolsId = useId()
++  const toggle = useRef<HTMLButtonElement>(null)
++
++  function closeTools(restoreFocus = false) {
++    setToolsOpen(false)
++    if (restoreFocus) toggle.current?.focus()
++  }
+   const activeTasks = queue && !snapshotFailed
+     ? Number(!!queue.running) + queue.queued.length + queue.paused.length
+     : 0
+@@ -36,12 +51,30 @@
+           )}
+         </NavLink>
+       ))}
+-      <div className="nav-rail__tools">
+-        <NavLink className="nav-rail__link" to="/generate"><IconSpark size={18} /><span>手动出图</span></NavLink>
+-        <NavLink className="nav-rail__link" to="/prompts"><IconQuote size={18} /><span>词库与历史</span></NavLink>
+-        <NavLink className="nav-rail__link" to="/assets"><IconGrid size={18} /><span>素材</span></NavLink>
+-        <details className="nav-rail__filter"><summary className="nav-rail__link"><IconSpark size={18} /><span>过滤口</span></summary><p>未接入</p></details>
+-        <NavLink className="nav-rail__link" to="/settings"><IconSettings size={18} /><span>设置</span></NavLink>
++      <div className="nav-rail__more" data-expanded={toolsOpen}
++        onBlur={event => {
++          if (toolsOpen && !event.currentTarget.contains(event.relatedTarget)) closeTools()
++        }}
++        onKeyDown={event => {
++          if (toolsOpen && event.key === 'Escape') {
++            event.preventDefault()
++            event.stopPropagation()
++            closeTools(true)
++          }
++        }}>
++        <button type="button" className="nav-rail__link nav-rail__more-toggle" ref={toggle}
++          aria-controls={toolsId} aria-expanded={toolsOpen} onClick={() => setToolsOpen(open => !open)}>
++          <IconChevronDown size={18} /><span>更多</span>
++        </button>
++        <div className="nav-rail__tools" id={toolsId}>
++          {TOOL_ITEMS.map(({ to, label, Icon }) => (
++            <NavLink key={to} className="nav-rail__link" to={to}
++              onClick={() => { if (toolsOpen) closeTools(true) }}>
++              <Icon size={18} /><span>{label}</span>
++            </NavLink>
++          ))}
++          <details className="nav-rail__filter"><summary className="nav-rail__link"><IconSpark size={18} /><span>过滤口</span></summary><p>未接入</p></details>
++        </div>
+       </div>
+     </nav>
+   )
+@@ -109,8 +142,7 @@
+   const { engine, engineLoaded, snapshotFailed, queue, liveProgressByStageItem } = useJobStore()
+   const [studioOnline, setStudioOnline] = useState<boolean | null>(null)
+   const [engineOpen, setEngineOpen] = useState(false)
+-  const secondaryPages: Record<string, string> = { '/generate': '手动补单', '/prompts': '词库与配方', '/settings': '设置', '/assets': '素材' }
+-  const page = NAV_ITEMS.find(({ to }) => pathname === to)?.label ?? secondaryPages[pathname]
++  const page = [...NAV_ITEMS, ...TOOL_ITEMS].find(({ to }) => pathname === to)?.label
+   // 运行中任务的总进度：复用工作台 HUD 的跨 Stage 加权口径，跨页面展示同一数字。
+   const runningPercent = queue?.running
+     ? hudSnapshot(queue.running, liveProgressByStageItem).overall
+--- /dev/null
++++ b/frontend/src/components/__tests__/NavigationRail.test.tsx
+@@ -0,0 +1,22 @@
++import { fireEvent, render, screen, within } from '@testing-library/react'
++import { MemoryRouter } from 'react-router-dom'
++import { expect, it } from 'vitest'
++import { NavigationRail } from '../TopNav'
++
++it('在紧凑主导航中打开工具，支持 Escape 返回焦点，并能直接切换到设置', () => {
++  render(<MemoryRouter initialEntries={['/gallery']}><NavigationRail /></MemoryRouter>)
++  const navigation = screen.getByRole('navigation', { name: '主导航' })
++  const toggle = within(navigation).getByRole('button', { name: '更多' })
++  expect(toggle).toHaveAttribute('aria-expanded', 'false')
++  fireEvent.click(toggle)
++  expect(toggle).toHaveAttribute('aria-expanded', 'true')
++  const settings = within(navigation).getByRole('link', { name: '设置' })
++  settings.focus()
++  fireEvent.keyDown(settings, { key: 'Escape' })
++  expect(toggle).toHaveFocus()
++  expect(toggle).toHaveAttribute('aria-expanded', 'false')
++  fireEvent.click(toggle)
++  fireEvent.click(settings)
++  expect(settings).toHaveAttribute('aria-current', 'page')
++  expect(toggle).toHaveAttribute('aria-expanded', 'false')
++})
+--- a/frontend/src/pages/Gallery/GalleryFocusRefresh.test.tsx
++++ b/frontend/src/pages/Gallery/GalleryFocusRefresh.test.tsx
+@@ -227,3 +227,13 @@
+     expect(result.current.items.at(-1)?.id).toBe(`fresh-2-${PAGE_SIZE - 1}`)
+   })
+ })
++
++it('图库首页请求失败时显示原位重试，成功后才显示空库', async () => {
++  vi.mocked(imageApi.list).mockRejectedValueOnce(new Error('synthetic offline'))
++  render(<MemoryRouter><GalleryPage /></MemoryRouter>)
++  expect(await screen.findByRole('alert')).toHaveTextContent('加载失败')
++  expect(screen.queryByRole('heading', { name: '还没有图片' })).not.toBeInTheDocument()
++  fireEvent.click(screen.getByRole('button', { name: '重试加载图库' }))
++  expect(await screen.findByRole('heading', { name: '还没有图片' })).toBeInTheDocument()
++  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
++})
+--- a/frontend/src/pages/Gallery/GalleryPage.tsx
++++ b/frontend/src/pages/Gallery/GalleryPage.tsx
+@@ -959,7 +959,12 @@
+       )}
+ 
+       {/* ===== 图片 Grid ===== */}
+-      {(view === 'flat' || jobFilter) && (
++      {(view === 'flat' || jobFilter) && (query.firstPageError ? (
++        <div className="ds-notice ds-notice--error" role="alert">
++          图库加载失败 · {query.firstPageError}{' '}
++          <Button size="sm" variant="secondary" onClick={query.loadFirst}>重试加载图库</Button>
++        </div>
++      ) : (
+         <GalleryGrid
+           items={query.items}
+           total={query.total}
+@@ -978,7 +983,7 @@
+           filtered={reviewScopeActive}
+           onClearFilters={clearAllFilters}
+         />
+-      )}
++      ))}
+             </div>
+           </main>
+         </div>
+--- a/frontend/src/pages/Gallery/hooks/useGalleryQuery.ts
++++ b/frontend/src/pages/Gallery/hooks/useGalleryQuery.ts
+@@ -74,6 +74,7 @@
+   const [loading, setLoading] = useState(true)
+   const [loadingMore, setLoadingMore] = useState(false)
+   const [error, setError] = useState<string | null>(null)
++  const [firstPageError, setFirstPageError] = useState<string | null>(null)
+ 
+   // Phase 0.11.1：按任务分组后端聚合分页
+   const [groups, setGroups] = useState<ImageJobGroupDTO[]>([])
+@@ -122,6 +123,7 @@
+     setLoading(true)
+     setNewCount(0)
+     setError(null)
++    setFirstPageError(null)
+     imageApi
+       .list(listQuery())
+       .then((page) => {
+@@ -131,7 +133,7 @@
+         setHasNext(page.has_next)
+       })
+       .catch((err: unknown) => {
+-        if (seq === requestSeq.current) setError(err instanceof ApiRequestError ? err.message : '加载失败')
++        if (seq === requestSeq.current) setFirstPageError(err instanceof ApiRequestError ? err.message : '加载失败')
+       })
+       .finally(() => {
+         if (seq === requestSeq.current) setLoading(false)
+@@ -329,7 +331,7 @@
+     // 列表
+     items, setItems,
+     total, hasNext, loading, loadingMore,
+-    error, setError,
++    error, setError, firstPageError,
+     loadFirst, loadNext,
+     sentinelRef, listQuery, buildStatsParams,
+     applyItemUpdated, removeItem,
+--- a/frontend/src/pages/Generate/GenerateAction.test.tsx
++++ b/frontend/src/pages/Generate/GenerateAction.test.tsx
+@@ -4,6 +4,7 @@
+ 
+ vi.mock('../../stores/workbenchStore', () => ({
+   useWorkbench: vi.fn(),
++  restoredWorkflowBlockReason: vi.fn(() => undefined),
+   isImageCapablePrimary: vi.fn(() => true),
+   snapshotFromState: vi.fn(() => ({})),
+ }))
+--- a/frontend/src/pages/Generate/SettingsPane.size.test.tsx
++++ b/frontend/src/pages/Generate/SettingsPane.size.test.tsx
+@@ -7,6 +7,7 @@
+ 
+ vi.mock('../../stores/workbenchStore', () => ({
+   useWorkbench: (...args: unknown[]) => mockUseWorkbench(...args),
++  restoredWorkflowBlockReason: vi.fn(() => undefined),
+   isImageCapablePrimary: vi.fn(() => true),
+   isImageStartModule: vi.fn(() => false),
+   imagePrimaryCandidates: vi.fn(() => []),
+--- a/frontend/src/pages/Generate/components/GenerateAction.tsx
++++ b/frontend/src/pages/Generate/components/GenerateAction.tsx
+@@ -1,6 +1,6 @@
+ import { useState } from 'react'
+ import { ActionButton, IconStart } from '../../../components/ui/ui3'
+-import { isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
++import { restoredWorkflowBlockReason, isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
+ import { submitGeneration, useJobStore } from '../../../stores/jobStore'
+ import { shortJobId } from '../../../types/workbench'
+ 
+@@ -31,8 +31,11 @@
+   const engineOffline = store.engineLoaded && store.engine !== null && !store.engine.online
+   const imageGateBlocked = state.mode === 'image' && (imageGenAvailable !== true || !primaryImageCapable)
+ 
++  const historyGate = restoredWorkflowBlockReason(state)
+   const gateReason = store.submitting
+     ? undefined
++    : historyGate
++      ? historyGate
+     : engineOffline
+       ? 'Engine 离线，无法提交'
+       : !hasPrompt
+--- /dev/null
++++ b/frontend/src/pages/Generate/workbench/GenerateAction.historyIdentity.test.tsx
+@@ -0,0 +1,27 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import { act, fireEvent, render, screen } from '@testing-library/react'
++import { SplitGenerateAction } from './SplitGenerateAction'
++import { GenerateAction } from '../components/GenerateAction'
++import { emptyWorkbenchSnapshot, hydrateWorkbench, resetWorkbench, setModuleCatalog, setPrimaryModule } from '../../../stores/workbenchStore'
++import type { ModuleCapabilitiesDTO } from '../../../types/workbench'
++vi.mock('../../../stores/jobStore', () => ({ useJobStore: () => ({ submitting: false, engineLoaded: false, engine: null, lastError: null }), submitGeneration: vi.fn(async () => null) }))
++import { submitGeneration } from '../../../stores/jobStore'
++const module: ModuleCapabilitiesDTO = { module_id: 'current', module_version: 'v2', provider: 'comfyui', binding_version: 'v2', title: 'Current', description: '', uses_seed: true, input_kind: 'text', input_required: false, input_role: '', output_kind: 'original', parent_policy: 'none', output_cardinality: 1, registered: true, available: true, unavailable_reason: null, is_generative: true, is_default: true, allowed_job_kinds: ['generate'] }
++beforeEach(() => { vi.clearAllMocks(); setModuleCatalog([]); resetWorkbench() })
++describe.each([['split', SplitGenerateAction], ['legacy', GenerateAction]] as const)('%s 历史提交门禁', (_, Component) => {
++  it.each(['removed', 'version', 'binding', 'provider', 'release', 'unreleased', 'mode', 'secondary'] as const)('%s 不可用时按钮和快捷键不提交，显式迁移可提交', (reason) => {
++    setModuleCatalog([{ ...module, available: reason !== 'release', is_generative: reason !== 'mode', ...(reason === 'unreleased' ? { release_status: { registered: true, binding_valid: true, dependencies_ready: true, real_gate_passed: false, hardware_status: 'unverified', default_profile_verified: false, ready_to_run: false } } : {}) }])
++    const ref = { module_id: reason === 'removed' ? 'retired' : 'current', module_version: reason === 'version' ? 'v1' : 'v2', provider: reason === 'provider' ? 'other' : 'comfyui', binding_version: reason === 'binding' ? 'v1' : 'v2', workflow_hash: 'synthetic', binding_hash: 'synthetic' }
++    hydrateWorkbench({ ...emptyWorkbenchSnapshot(), prompt_mode: 'full', full_prompt: 'synthetic test', workflow_modules: reason === 'secondary' ? [{ module_id: 'current' }, { ...ref, module_id: 'retired' }] : [ref] })
++    render(<Component imageGenAvailable={true} />)
++    for (const button of screen.getAllByRole('button')) { expect(button).toBeDisabled(); fireEvent.click(button) }
++    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
++    expect(submitGeneration).not.toHaveBeenCalled()
++    if (reason === 'secondary') return
++    act(() => { setModuleCatalog([module]); setPrimaryModule('current') })
++    const button = screen.getAllByRole('button')[0]
++    expect(button).not.toBeDisabled()
++    fireEvent.click(button)
++    expect(submitGeneration).toHaveBeenCalledTimes(1)
++  })
++})
+--- a/frontend/src/pages/Generate/workbench/SplitGenerateAction.shortcut.test.tsx
++++ b/frontend/src/pages/Generate/workbench/SplitGenerateAction.shortcut.test.tsx
+@@ -4,6 +4,7 @@
+ 
+ vi.mock('../../../stores/workbenchStore', () => ({
+   useWorkbench: vi.fn(),
++  restoredWorkflowBlockReason: vi.fn(() => undefined),
+   isImageCapablePrimary: vi.fn(() => true),
+   snapshotFromState: vi.fn(() => ({ snapshot: true })),
+ }))
+--- a/frontend/src/pages/Generate/workbench/SplitGenerateAction.tsx
++++ b/frontend/src/pages/Generate/workbench/SplitGenerateAction.tsx
+@@ -4,7 +4,7 @@
+  */
+ import { useCallback, useEffect, useState } from 'react'
+ import { IconStart } from '../../../components/ui/ui3'
+-import { isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
++import { restoredWorkflowBlockReason, isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
+ import { submitGeneration, useJobStore } from '../../../stores/jobStore'
+ import { shortJobId } from '../../../types/workbench'
+ 
+@@ -22,8 +22,11 @@
+   const engineOffline = store.engineLoaded && store.engine !== null && !store.engine.online
+   const imageGateBlocked = state.mode === 'image' && (imageGenAvailable !== true || !primaryImageCapable)
+ 
++  const historyGate = restoredWorkflowBlockReason(state)
+   const gateReason = store.submitting
+     ? undefined
++    : historyGate
++      ? historyGate
+     : engineOffline
+       ? 'Engine 离线，无法提交'
+       : !hasPrompt
+--- a/frontend/src/pages/Home/HomePage.test.tsx
++++ b/frontend/src/pages/Home/HomePage.test.tsx
+@@ -104,3 +104,20 @@
+   act(() => state.output?.())
+   await waitFor(() => expect(document.querySelector('.lb-img')).toHaveAttribute('src', expect.stringContaining('/new-arrival/')))
+ })
++
++it('桌面上的最近入库读取失败后可在原位重试', async () => {
++  vi.stubGlobal('matchMedia', () => ({
++    matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
++  }))
++  try {
++    vi.mocked(imageApi.list).mockRejectedValueOnce(new Error('offline'))
++    openHome()
++    const recent = screen.getByRole('region', { name: '最近入库' })
++    expect(await within(recent).findByRole('alert')).toHaveTextContent('最近入库读取失败')
++    fireEvent.click(within(recent).getByRole('button', { name: '重试读取最近入库' }))
++    expect(await within(recent).findByRole('button', { name: '快审入库作品 1' })).toBeInTheDocument()
++    expect(within(recent).queryByRole('alert')).not.toBeInTheDocument()
++  } finally {
++    vi.unstubAllGlobals()
++  }
++})
+--- a/frontend/src/pages/Home/HomePage.tsx
++++ b/frontend/src/pages/Home/HomePage.tsx
+@@ -172,7 +172,10 @@
+       {!desktop && overview}
+       <div className="production__columns">
+         {desktop ? <RecentQuickReview inline images={images ?? noImages} selected={null} onClose={() => {}} onRejected={onRejected}
+-          unavailable={failed ? '最近入库读取失败' : images ? undefined : '正在读取最近入库'} /> :
++          loading={!images && !failed} loadFailed={failed} onRetryLoad={() => {
++            setFailed(false)
++            setImageReload(value => value + 1)
++          }} /> :
+         <section className="production__panel production__mobile-preview" aria-labelledby="production-recent">
+           <div className="production__links">
+             <h2 id="production-recent">最近入库</h2>
+--- a/frontend/src/pages/Home/RecentQuickReview.tsx
++++ b/frontend/src/pages/Home/RecentQuickReview.tsx
+@@ -15,13 +15,15 @@
+   handled: Set<string>
+ }
+ 
+-export function RecentQuickReview({ images, selected, onClose, onRejected, inline, unavailable }: {
++export function RecentQuickReview({ images, selected, onClose, onRejected, inline, loading, loadFailed, onRetryLoad }: {
+   images: ImageDTO[]
+   selected: ImageDTO | null
+   onClose: () => void
+   onRejected: (id: string) => void
+   inline?: boolean
+-  unavailable?: string
++  loading?: boolean
++  loadFailed?: boolean
++  onRetryLoad?: () => void
+ }) {
+   const [review, setReview] = useState<ReviewState>({ images, current: selected, handled: new Set() })
+   const [busy, setBusy] = useState(false)
+@@ -127,7 +129,7 @@
+         onLostPointerCapture={() => { drag.current = null }}>
+         {current ? <img className="production-canvas__image" src={imageContentUrl(current.id)}
+           alt="" draggable={false} style={{ transform: 'translate('+x+'px,'+y+'px) scale('+zoom+')' }} /> :
+-          <div className="production-canvas__empty">{unavailable ?? '暂无待审作品'} {latest && <button className="ds-btn ds-btn--secondary" onClick={() => choose(latest)}>回看最新</button>}</div>}
++          !loadFailed && <div className="production-canvas__empty">{loading ? '正在读取最近入库' : '暂无待审作品'} {latest && <button className="ds-btn ds-btn--secondary" onClick={() => choose(latest)}>回看最新</button>}</div>}
+         {arrivals > 0 && <button className="ds-btn ds-btn--primary ds-btn--sm production-canvas__incoming" onClick={() => choose(latest)}>较新图片 +{arrivals} · 查看最新</button>}
+         {current && <div className="production-canvas__hud">
+           <span>{Math.round(zoom * 100)}%</span>
+@@ -142,8 +144,14 @@
+         {current && detail && <div className="production-canvas__detail">{current.id}<br />{current.width}×{current.height}<br />{timingLabel}</div>}
+         {error && <div className="production-canvas__failure" role="alert">保存失败 <button className="ds-btn ds-btn--secondary ds-btn--sm" disabled={busy} onClick={() => void apply(error)}>重试</button></div>}
+       </div>
++      {loadFailed && <div className="production-canvas__load-error" role="alert">
++        最近入库读取失败
++        <button type="button" className="ds-btn ds-btn--secondary ds-btn--sm" onClick={onRetryLoad}>
++          重试读取最近入库
++        </button>
++      </div>}
+       <div className="production-canvas__bar">
+-        <div className="production-canvas__metadata">{current ? <><span title={current.id}>#{current.id.slice(0,8)}</span><span>{current.width}×{current.height}</span><span>{timingLabel}</span><span>{({ NEW: '待审', KEEP: '已保留', REJECT: '已淘汰', ARCHIVED: '已归档' } as Record<string, string>)[normalizeImageStatus(current)] ?? '未记录'}</span></> : '就绪'}</div>
++        <div className="production-canvas__metadata">{current ? <><span title={current.id}>#{current.id.slice(0,8)}</span><span>{current.width}×{current.height}</span><span>{timingLabel}</span><span>{({ NEW: '待审', KEEP: '已保留', REJECT: '已淘汰', ARCHIVED: '已归档' } as Record<string, string>)[normalizeImageStatus(current)] ?? '未记录'}</span></> : null}</div>
+         <div className="production-canvas__actions">
+           <button className="ds-btn ds-btn--secondary ds-btn--sm" aria-label="上一张" disabled={busy || index <= 0} onClick={() => choose(available[index-1])}>←</button>
+           <button className="ds-btn ds-btn--secondary ds-btn--sm" disabled={busy || !current} onClick={() => void apply('keep')}>✓ 保留</button>
+--- a/frontend/src/pages/Home/home.css
++++ b/frontend/src/pages/Home/home.css
+@@ -131,6 +131,14 @@
+ .production__tools a { color: var(--accent-strong); text-decoration: none; }
+ .production__tools a:hover { text-decoration: underline; }
+ 
++.production-canvas__load-error {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 8px;
++  color: var(--danger);
++}
++
+ .production summary {
+   cursor: pointer;
+   color: var(--fg-muted);
+--- a/frontend/src/pages/Settings/SettingsPage.test.tsx
++++ b/frontend/src/pages/Settings/SettingsPage.test.tsx
+@@ -1,5 +1,6 @@
+ import { describe, expect, it, vi, beforeEach } from 'vitest'
+ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
++import { Link, MemoryRouter } from 'react-router-dom'
+ import SettingsPage from './SettingsPage'
+ import { ThemeProvider } from '../../themes/ThemeProvider'
+ import type { SystemStatus } from '../../types/workbench'
+@@ -52,9 +53,12 @@
+ 
+ function renderPage() {
+   return render(
+-    <ThemeProvider>
+-      <SettingsPage />
+-    </ThemeProvider>,
++    <MemoryRouter initialEntries={['/settings']}>
++      <ThemeProvider>
++        <Link to="/settings?section=runtime">管理手机审核桥</Link>
++        <SettingsPage />
++      </ThemeProvider>
++    </MemoryRouter>,
+   )
+ }
+ 
+@@ -79,6 +83,14 @@
+     fireEvent.click(screen.getByRole('button', { name: '关于' }))
+     expect(await screen.findByRole('heading', { name: '关于' })).toBeInTheDocument()
+     expect(screen.queryByLabelText('深色')).toBeNull()
++  })
++
++  it('已在设置页时仍响应运行与连接的深链接', () => {
++    renderPage()
++    expect(screen.getByRole('heading', { name: '外观' })).toBeInTheDocument()
++    fireEvent.click(screen.getByRole('link', { name: '管理手机审核桥' }))
++    expect(screen.getByRole('button', { name: '运行与连接' })).toHaveAttribute('aria-pressed', 'true')
++    expect(screen.getByRole('heading', { name: '手机审核' })).toBeInTheDocument()
+   })
+ 
+   it('点击浅色主题可切换选中', () => {
+--- a/frontend/src/pages/Settings/SettingsPage.tsx
++++ b/frontend/src/pages/Settings/SettingsPage.tsx
+@@ -50,8 +50,15 @@
+  */
+ export default function SettingsPage() {
+   const { theme, setTheme } = useTheme()
+-  const [searchParams] = useSearchParams()
+-  const [activeSection, setActiveSection] = useState<SettingsSection>(() => searchParams.get('section') === 'runtime' ? 'runtime' : 'appearance')
++  const [searchParams, setSearchParams] = useSearchParams()
++  const activeSection = SETTINGS_SECTIONS.find(section => section.key === searchParams.get('section'))?.key ?? 'appearance'
++
++  function openSection(section: SettingsSection) {
++    const next = new URLSearchParams(searchParams)
++    if (section === 'appearance') next.delete('section')
++    else next.set('section', section)
++    setSearchParams(next)
++  }
+ 
+   const [status, setStatus] = useState<SystemStatus | null>(null)
+   const [loadError, setLoadError] = useState<string | null>(null)
+@@ -134,7 +141,7 @@
+             className={`st-nav__item${activeSection === section.key ? ' is-active' : ''}`}
+             aria-label={section.label}
+             aria-pressed={activeSection === section.key}
+-            onClick={() => setActiveSection(section.key)}
++            onClick={() => openSection(section.key)}
+           >
+             <span>{section.label}</span>
+             <small>{section.hint}</small>
+--- /dev/null
++++ b/frontend/src/stores/workbenchStore.historyIdentity.test.ts
+@@ -0,0 +1,29 @@
++import { beforeEach, describe, expect, it } from 'vitest'
++import { emptyWorkbenchSnapshot, getWorkbenchState, hydrateWorkbench, resetWorkbench, setModuleCatalog, setPrimaryModule, snapshotFromState } from './workbenchStore'
++import type { ModuleCapabilitiesDTO, WorkflowModuleRef } from '../types/workbench'
++
++const pinned: WorkflowModuleRef = { module_id: 'retired', module_version: 'v1', provider: 'comfyui', binding_version: 'v1', workflow_hash: 'synthetic-workflow', binding_hash: 'synthetic-binding', config: { strength: 0.6 } }
++const replacement: ModuleCapabilitiesDTO = { module_id: 'replacement', module_version: 'v2', provider: 'comfyui', binding_version: 'v2', title: 'Replacement', description: '', uses_seed: true, input_kind: 'text', input_required: false, input_role: '', output_kind: 'original', parent_policy: 'none', output_cardinality: 1, registered: true, available: true, unavailable_reason: null, is_generative: true, is_default: true, allowed_job_kinds: ['generate'] }
++
++beforeEach(() => { setModuleCatalog([]); resetWorkbench() })
++describe('历史工作台执行身份', () => {
++  it.each(['text', 'image'] as const)('目录已加载时保留 %s 历史身份及图片角色', (mode) => {
++    setModuleCatalog([{ ...replacement, input_required: mode === 'image', input_slots: mode === 'image' ? [{ role: 'reference', required: true, max_count: 1 }] : [] }])
++    const snapshot = { ...emptyWorkbenchSnapshot(), generation_mode: mode, workflow_modules: [pinned], input_images: mode === 'image' ? [{ role: 'source' as const, image_id: 'synthetic-image' }] : [] }
++    hydrateWorkbench(snapshot)
++    expect(snapshotFromState().workflow_modules).toEqual([pinned])
++    expect(getWorkbenchState().inputImages).toEqual(snapshot.input_images)
++  })
++  it('异步目录到达不替换历史身份，显式选新模块才迁移', () => {
++    hydrateWorkbench({ ...emptyWorkbenchSnapshot(), workflow_modules: [pinned] })
++    setModuleCatalog([replacement])
++    expect(snapshotFromState().workflow_modules).toEqual([pinned])
++    setPrimaryModule('replacement')
++    expect(snapshotFromState().workflow_modules).toEqual([{ module_id: 'replacement', config: {} }])
++  })
++  it('新建草稿仍采用服务端默认模块', () => {
++    setModuleCatalog([replacement])
++    hydrateWorkbench(emptyWorkbenchSnapshot())
++    expect(getWorkbenchState().workflowModules[0].module_id).toBe('replacement')
++  })
++})
+--- a/frontend/src/stores/workbenchStore.ts
++++ b/frontend/src/stores/workbenchStore.ts
+@@ -258,13 +258,40 @@
+   return primary !== undefined && availableImageModuleIds(state.moduleCatalog).includes(primary)
+ }
+ 
++/** 历史执行身份不得通过默认选择自动迁移。裸 module_id 仍按新建草稿处理。 */
++function hasExecutionIdentity(module: WorkflowModuleRef): boolean {
++  return Boolean(module.module_version || module.provider || module.binding_version || module.workflow_hash || module.binding_hash)
++}
++
++/** 目录只能验证公开身份；双 hash 仍交由后端创建期校验，不在前端猜测。 */
++export function restoredWorkflowBlockReason(state: WorkbenchState): string | undefined {
++  const refs = state.workflowModules
++  if (!refs.some(hasExecutionIdentity)) return undefined
++  for (const [index, ref] of refs.entries()) {
++    const candidate = state.moduleCatalog.find((module) =>
++      module.module_id === ref.module_id &&
++      (!ref.module_version || module.module_version === ref.module_version) &&
++      (!ref.provider || module.provider === ref.provider) &&
++      (!ref.binding_version || module.binding_version === ref.binding_version),
++    )
++    const primaryCandidates = state.mode === 'image'
++      ? imagePrimaryCandidates(state.moduleCatalog)
++      : textPrimaryCandidates(state.moduleCatalog)
++    if (!candidate || !candidate.available || !isReleaseReady(candidate) ||
++        !allowsJobKind(candidate, 'generate') || (index === 0 && !primaryCandidates.includes(candidate))) {
++      return '历史工作流当前不可用，已保留原配置；请选择可用工作流或重置工作台'
++    }
++  }
++  return undefined
++}
++
+ /**
+  * Task6/Task2：按模式保证 Primary Module 一致性（禁止自相矛盾状态）。
+  *
+- * - 文生图：primary 必须是**当前可用**的文生图候选（默认值来自服务端 is_default，
++ * - 历史完整/部分执行身份始终保留，不可用时由提交 Gate 阻止；
++ * - 新建文生图：primary 必须是**当前可用**的文生图候选（默认值来自服务端 is_default，
+  *   UI 不硬编码 basic_generate）；换模块时丢弃旧身份；
+- * - 图片生成：primary 必须是**可用**的图片生成候选；恢复出的完整身份在可用时原样保留，
+- *   不可用 / 是文生图模块（历史矛盾数据）时切换到目录中的候选（丢弃旧身份）；
++ * - 无执行身份的图片草稿：primary 自动校正为可用图片生成候选；
+  * - 非 Primary 模块（历史 Recipe / Image 恢复的后处理链）**保持原有顺序与完整身份**：
+  *   禁止重建裸模块引用，从 History / Recipe / Image 恢复出的
+  *   module_version / provider / binding_version / 双 hash / config 必须原样保留；
+@@ -279,7 +306,9 @@
+   const imageModules = availableImageModuleIds(catalog)
+   const textModules = textPrimaryCandidates(catalog)
+   let nextPrimary: WorkflowModuleRef | null
+-  if (mode === 'text') {
++  if (primary && hasExecutionIdentity(primary)) {
++    nextPrimary = primary // 历史身份仅在用户显式选择新模块时迁移
++  } else if (mode === 'text') {
+     const primaryUsable = primary && textModules.some((m) => m.module_id === primary.module_id)
+     if (primaryUsable) {
+       nextPrimary = primary // 用户已选择/恢复出的文生图身份原样保留

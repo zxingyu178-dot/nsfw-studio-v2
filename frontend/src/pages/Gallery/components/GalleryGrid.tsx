@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { Button } from '../../../components/ui'
 import type { ImageDTO } from '../../../types/workbench'
 import type { GalleryDensity, GalleryFit, GalleryLayout } from '../hooks/useGalleryPrefs'
 import { distributeColumns } from '../lib/distributeColumns'
@@ -27,11 +28,15 @@ interface GalleryGridProps {
   onCardDoubleClick: (image: ImageDTO) => void
   onToggleFavorite: (image: ImageDTO) => void
   sentinelRef: MutableRefObject<HTMLDivElement | null>
+  /** 当前是否有筛选生效：空列表时区分“图库为空”与“筛选无结果”。 */
+  filtered?: boolean
+  onClearFilters?: () => void
 }
 
 export function GalleryGrid({
   items, total, hasNext, loading, loadingMore, selectedIds, selectMode,
   density, fit, layout, onCardClick, onCardDoubleClick, onToggleFavorite, sentinelRef,
+  filtered = false, onClearFilters,
 }: GalleryGridProps) {
   const gridRef = useRef<HTMLDivElement | null>(null)
   const [columnCount, setColumnCount] = useState(1)
@@ -80,11 +85,20 @@ export function GalleryGrid({
       {loading && <p className="muted">加载中…</p>}
       {!loading && items.length === 0 && (
         <div className="gal-empty">
-          <h2 className="gal-empty__title">还没有图片</h2>
-          <p className="muted">在生成工作台创建任务后，生成的图片会逐张进入这里。</p>
+          <h2 className="gal-empty__title">{filtered ? '没有符合筛选的图片' : '还没有图片'}</h2>
+          <p className="muted">
+            {filtered
+              ? '试试清除部分筛选条件，或换一个分类 / 底模。'
+              : '在生成工作台创建任务后，生成的图片会逐张进入这里。'}
+          </p>
+          {filtered && onClearFilters && (
+            <Button className="gal-empty__action" size="sm" variant="secondary" onClick={onClearFilters}>
+              清除筛选
+            </Button>
+          )}
         </div>
       )}
-      <p className="gal-count">共 {total} 张</p>
+      <p className="gal-count" aria-live="polite">共 {total} 张</p>
       <div
         ref={gridRef}
         className={`gal-grid gal-grid--${density} gal-grid--fit-${fit} gal-grid--layout-${layout}`}

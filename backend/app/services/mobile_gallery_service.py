@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import NotFoundError, ValidationError
 from app.models import Image, Job, Prompt, PromptVersion
 from app.models.mobile_review import MobileImageEvent
-from app.services import image_event_service, image_service, mobile_v2_service, prompt_image_service
+from app.schemas.job import snapshot_model
+from app.services import image_event_service, image_search, image_service, mobile_v2_service, prompt_image_service
 
 _PREFIX = 'mg1_'
 _CREATION_EVENTS = (image_event_service.EVENT_IMAGE_CREATED, image_event_service.EVENT_IMAGE_IMPORTED)
@@ -94,7 +95,7 @@ def _text(value: str | None, maximum: int) -> str | None:
     return value.strip() or None
 
 
-def _library_search(statement, search: str | None, tag: str | None):
+def _library_search(session: Session, statement, search: str | None, tag: str | None):
     # 与桌面 Prompt 库同口径：标签来自当前版本，不为手机另存一份。
     prompt_query = select(Prompt.id)
     if tag is not None:
@@ -109,22 +110,30 @@ def _library_search(statement, search: str | None, tag: str | None):
         tagged_links = prompt_image_service._prompt_image_links(prompt_ids=prompt_query)
         statement = statement.where(Image.id.in_(select(tagged_links.c.image_id)))
     if search is not None:
-        # contains(autoescape)是字面子串，用户%/_不能拓宽为SQL通配。
-        version_prompt_ids = select(PromptVersion.prompt_id).where(or_(
-            PromptVersion.positive_prompt.contains(search, autoescape=True),
-            PromptVersion.negative_prompt.contains(search, autoescape=True),
-        ))
-        matching_prompts = select(Prompt.id).where(or_(
-            Prompt.name.contains(search, autoescape=True), Prompt.id.in_(version_prompt_ids),
-        ))
-        links = prompt_image_service._prompt_image_links(prompt_ids=matching_prompts)
-        matching_jobs = select(Job.id).where(or_(
-            Job.positive_prompt_snapshot.contains(search, autoescape=True),
-            Job.negative_prompt_snapshot.contains(search, autoescape=True),
-        ))
-        statement = statement.where(or_(Image.imported_filename.contains(search, autoescape=True),
-            Image.job_id.in_(matching_jobs), Image.id.in_(select(links.c.image_id))))
+        # 与桌面图库共用同一搜索实现，避免两端命中范围漂移。
+        statement = image_search.apply_image_search(statement, search, session=session)
     return statement
+
+
+def job_options(session: Session, limit: int = 20) -> list[dict]:
+    """图库「任务」下拉候选：最近有产出的 Job，按最新图片倒序，返回张数与底模。"""
+    rows = session.execute(
+        select(Image.job_id, func.count(Image.id), func.max(Image.created_at))
+        .where(Image.job_id.isnot(None))
+        .group_by(Image.job_id)
+        .order_by(func.max(Image.created_at).desc(), Image.job_id.desc())
+        .limit(limit)
+    ).all()
+    ids = [row[0] for row in rows]
+    jobs = {job.id: job for job in session.scalars(select(Job).where(Job.id.in_(ids)))} if ids else {}
+    return [
+        {
+            "job_id": job_id,
+            "count": int(count),
+            "model": snapshot_model(jobs[job_id].workflow_snapshot_json) if job_id in jobs else None,
+        }
+        for job_id, count, _ in rows
+    ]
 
 
 def gallery(
@@ -134,6 +143,7 @@ def gallery(
     prompt_id: str | None = None, version_id: str | None = None,
     status: str | None = None, category: str | None = None, favorite: bool | None = None,
     search: str | None = None, tag: str | None = None, model: str | None = None,
+    job_id: str | None = None, job_source: str | None = None,
 ) -> dict:
     if sort not in ('created_desc', 'created_asc') or not 1 <= limit <= 100:
         raise _invalid()
@@ -151,10 +161,16 @@ def gallery(
     search, tag = _text(search, 200), _text(tag, 100)
     # 底模过滤与桌面图库同口径（任务快照 modules[0].config.model）；__none__ = 未记录。
     model = _text(model, 200)
+    # 同任务过滤：审图时从单张图直达该 Job 的全部产出（与桌面 job_id 同口径）。
+    job_id = _text(job_id, 64)
+    # 提交来源过滤：ai/web/resume/none（与桌面 job_source 同口径，AI 直提可筛选）。
+    job_source = _text(job_source, 16)
+    if job_source is not None and job_source not in ('ai', 'web', 'resume', 'none'):
+        raise _invalid('无效提交来源')
     filters = {name: value for name, value in {
         'prompt_id': prompt_id, 'version_id': version_id, 'status': status,
         'category': category, 'favorite': favorite, 'search': search, 'tag': tag,
-        'model': model,
+        'model': model, 'job_id': job_id, 'job_source': job_source,
     }.items() if value is not None}
     query = [sort, start, end]
     # 无筛选必须保留旧三元组，避免已保存scope失效。
@@ -178,12 +194,13 @@ def gallery(
     ).exists()
     statement = mobile_v2_service._images_query(session, prompt_id, version_id) if prompt_id is not None else select(Image)
     statement = image_service._apply_image_filters(
-        statement, status=None if status == 'NOT_REJECTED' else status, category=category,
-        favorite=favorite, model=model,
+        statement, session=session,
+        status=None if status == 'NOT_REJECTED' else status, category=category,
+        favorite=favorite, model=model, job_id=job_id, job_source=job_source,
     ).where(~created_later)
     if status == 'NOT_REJECTED':
         statement = statement.where(Image.status != 'REJECT')
-    statement = _library_search(statement, search, tag)
+    statement = _library_search(session, statement, search, tag)
     if start is not None:
         statement = statement.where(Image.created_at >= start)
     if end is not None:

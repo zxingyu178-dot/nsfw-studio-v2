@@ -27,7 +27,7 @@ let baseline: LayerSnapshot | null = null
 
 function getMainEl(): HTMLElement | null {
   if (typeof document === 'undefined') return null
-  return document.querySelector<HTMLElement>('.app-shell__main')
+  return document.querySelector<HTMLElement>('[data-overlay-scroll-root]') ?? document.querySelector<HTMLElement>('.app-shell__main')
 }
 
 function applyLock() {

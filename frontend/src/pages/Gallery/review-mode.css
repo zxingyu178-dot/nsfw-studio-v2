@@ -9,6 +9,8 @@
   background: rgba(0, 0, 0, 0.92);
   color: var(--text);
 }
+/* 弹层容器本身只承接初始焦点，不显示整屏焦点框。 */
+.rv-overlay:focus { outline: none; }
 
 .rv-top {
   display: flex;

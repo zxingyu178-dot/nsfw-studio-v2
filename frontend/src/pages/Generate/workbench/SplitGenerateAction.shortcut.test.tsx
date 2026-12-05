@@ -4,6 +4,7 @@ import { SplitGenerateAction } from './SplitGenerateAction'
 
 vi.mock('../../../stores/workbenchStore', () => ({
   useWorkbench: vi.fn(),
+  restoredWorkflowBlockReason: vi.fn(() => undefined),
   isImageCapablePrimary: vi.fn(() => true),
   snapshotFromState: vi.fn(() => ({ snapshot: true })),
 }))

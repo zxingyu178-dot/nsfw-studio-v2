@@ -34,6 +34,12 @@ CAPABILITIES = [
     "mobile_gallery_search_v1",
     # 图库按底模筛选：GET /mobile/images/gallery?model= + GET /mobile/images/models
     "mobile_gallery_model_filter_v1",
+    # 图库按原任务筛选：GET /mobile/images/gallery?job_id=（从单图直达同任务全部产出）
+    "mobile_gallery_job_filter_v1",
+    # 图库「任务」下拉候选：GET /mobile/images/jobs（最近任务 + 张数 + 底模）
+    "mobile_gallery_job_options_v1",
+    # 图库按提交来源筛选：GET /mobile/images/gallery?job_source= + GET /mobile/images/job-sources
+    "mobile_gallery_job_source_filter_v1",
     "mobile_image_batch_review_v1",
     "mobile_image_details_v2",
     "mobile_image_decision_v2",
@@ -47,6 +53,18 @@ CAPABILITIES = [
     "mobile_generation_item_progress_v1",
     # 进度快照新增运行中任务底模：model（只读；排队/旧任务为 null）
     "mobile_generation_model_v1",
+    # 进度快照新增运行中任务上下文：job_id / job_source / prompt_preview（只读、截断）
+    "mobile_generation_context_v1",
+    # 进度快照新增运行中任务的提示词归属：prompt_id / prompt_version_id（只读，精确匹配用）
+    "mobile_generation_prompt_link_v1",
+    # 进度快照新增后续排队提交预览：queued_preview（最多 3 条，排除当前活动任务）
+    "mobile_generation_queue_preview_v1",
+    # 排队预览追加只读提示词归属：prompt_id / prompt_version_id（经服务端校验）
+    "mobile_generation_queue_prompt_link_v1",
+    # 进度追加排队张数明细：queued_images 总数 + 预览 requested_count（只读）
+    "mobile_generation_queue_detail_v1",
+    # 进度追加活动任务与排队预览的提示词名称 / 版本号（只读，仅版本校验通过时）
+    "mobile_generation_prompt_label_v1",
 ]
 
 

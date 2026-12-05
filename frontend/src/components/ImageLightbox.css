@@ -92,3 +92,23 @@
     max-width: 46vw;
   }
 }
+
+.lb-overlay:fullscreen { background: #000; }
+
+.lb-dock { max-width: calc(100% - 16px); }
+.lb-dock [role='toolbar'],
+.lb-extra-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.lb-extra-actions {
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  margin-bottom: var(--space-2);
+  background: var(--panel);
+  border-radius: var(--radius-lg);
+  color: var(--fg);
+}

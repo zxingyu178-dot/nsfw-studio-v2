@@ -55,4 +55,27 @@ describe('RecipeTab offset 分页（越过后端默认 50）', () => {
 
     await waitFor(() => expect(screen.getByText('已加载全部 100 条')).toBeInTheDocument())
   })
+
+  it('配方卡片可键盘聚焦，Enter 打开详情抽屉', async () => {
+    const { recipeApi } = await import('../../api/client')
+    vi.mocked(recipeApi.list).mockResolvedValue({
+      items: [makeRecipe('r_kb', '键盘配方')],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    } as never)
+    vi.mocked(recipeApi.listVersions).mockResolvedValue([] as never)
+
+    render(
+      <MemoryRouter>
+        <RecipeTab />
+      </MemoryRouter>,
+    )
+
+    const card = await screen.findByRole('button', { name: /配方 键盘配方；按 Enter 查看详情/ })
+    expect(card).toHaveAttribute('tabindex', '0')
+
+    fireEvent.keyDown(card, { key: 'Enter' })
+    expect(await screen.findByText('配方：键盘配方')).toBeInTheDocument()
+  })
 })

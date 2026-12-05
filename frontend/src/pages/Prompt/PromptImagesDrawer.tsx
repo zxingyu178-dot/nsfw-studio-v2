@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiRequestError, promptApi } from '../../api/client'
+import { subscribeJobTerminal, useJobStore } from '../../stores/jobStore'
 import { Modal } from '../../components/ui/Modal'
 import { Badge } from '../../components/ui/Badge'
 import {
@@ -13,7 +14,7 @@ import {
  *
  * - 卡片仍只预载 3 张缩略图；这里按服务端 offset/limit 分页取全部（每页 40）。
  * - 类型（原图/高清/处理）与审核状态筛选下发服务端，total 与翻页口径一致。
- * - 关闭后再打开复用上次已加载分页（按 prompt + 筛选缓存），不重新全量拉取。
+ * - 重开或任务结束时复核第一页；总数与首屏顺序相同即可复用已加载的后续页。
  * - 空态明确；加载失败给出重试，不静默隐藏。
  */
 
@@ -39,7 +40,6 @@ type StatusFilter = (typeof STATUS_OPTIONS)[number]['value']
 interface CachedPages {
   items: PromptImageDTO[]
   total: number
-  hasMore: boolean
 }
 const pageCache = new Map<string, CachedPages>()
 
@@ -64,6 +64,29 @@ export function PromptImagesDrawer({ promptId, promptName, onClose }: PromptImag
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<PromptImageDTO | null>(null)
+  const runningJobId = useJobStore().queue?.running?.id ?? null
+  const previousJob = useRef(runningJobId)
+  const [completion, setCompletion] = useState(0)
+  useEffect(() => {
+    if (previousJob.current && previousJob.current !== runningJobId) {
+      setCompletion(value => value + 1)
+    }
+    previousJob.current = runningJobId
+  }, [runningJobId])
+
+  useEffect(() => {
+    let timer: number | undefined
+    const unsubscribe = subscribeJobTerminal(() => {
+      window.clearTimeout(timer)
+      // Give the terminal update a chance to commit before reading the images.
+      timer = window.setTimeout(() => setCompletion(value => value + 1), 300)
+    })
+    return () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+    }
+  }, [])
+
   const seqRef = useRef(0)
   const key = cacheKey(promptId, kind, status)
 
@@ -78,30 +101,27 @@ export function PromptImagesDrawer({ promptId, promptName, onClose }: PromptImag
     [promptId, kind, status],
   )
 
-  // 首屏 / 筛选变化：有缓存直接用（不重新请求），否则拉第一页。
+  // 新图按时间倒序插入，首屏或总数变化时旧分页偏移已失效。
   useEffect(() => {
-    const cached = pageCache.get(key)
-    if (cached) {
-      setItems(cached.items)
-      setTotal(cached.total)
-      setHasMore(cached.hasMore)
-      setLoading(false)
-      setError(null)
-      return
-    }
     const seq = ++seqRef.current
+    const cached = pageCache.get(key)
     setLoading(true)
+    setLoadingMore(false)
     setError(null)
-    setItems([])
-    setTotal(0)
+    setItems(cached?.items ?? [])
+    setTotal(cached?.total ?? 0)
+    setHasMore(false)
     fetchPage(0)
       .then((res) => {
         if (seq !== seqRef.current) return
-        const has = res.items.length < res.total
-        setItems(res.items)
+        const samePage = cached?.total === res.total &&
+          res.items.every((image, i) => cached.items[i]?.id === image.id)
+        const next = samePage ? [...res.items, ...cached.items.slice(res.items.length)] : res.items
+        const has = next.length < res.total
+        setItems(next)
         setTotal(res.total)
         setHasMore(has)
-        pageCache.set(key, { items: res.items, total: res.total, hasMore: has })
+        pageCache.set(key, { items: next, total: res.total })
       })
       .catch((err: unknown) => {
         if (seq === seqRef.current) {
@@ -111,7 +131,8 @@ export function PromptImagesDrawer({ promptId, promptName, onClose }: PromptImag
       .finally(() => {
         if (seq === seqRef.current) setLoading(false)
       })
-  }, [key, fetchPage])
+    return () => { ++seqRef.current }
+  }, [key, fetchPage, completion])
 
   async function loadMore(): Promise<void> {
     if (loadingMore) return
@@ -128,7 +149,7 @@ export function PromptImagesDrawer({ promptId, promptName, onClose }: PromptImag
       setItems(next)
       setTotal(res.total)
       setHasMore(has)
-      pageCache.set(key, { items: next, total: res.total, hasMore: has })
+      pageCache.set(key, { items: next, total: res.total })
     } catch (err) {
       if (seq === seqRef.current) {
         setError(err instanceof ApiRequestError ? err.message : '加载更多失败')

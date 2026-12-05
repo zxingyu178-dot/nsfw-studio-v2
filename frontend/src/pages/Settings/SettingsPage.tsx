@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom'
 import { useCallback, useEffect, useState } from 'react'
 import type { Theme } from '../../stores/themeStore'
 import { useTheme } from '../../themes/ThemeProvider'
@@ -49,7 +50,15 @@ function failMessage(e: unknown): string {
  */
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme()
-  const [activeSection, setActiveSection] = useState<SettingsSection>('appearance')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeSection = SETTINGS_SECTIONS.find(section => section.key === searchParams.get('section'))?.key ?? 'appearance'
+
+  function openSection(section: SettingsSection) {
+    const next = new URLSearchParams(searchParams)
+    if (section === 'appearance') next.delete('section')
+    else next.set('section', section)
+    setSearchParams(next)
+  }
 
   const [status, setStatus] = useState<SystemStatus | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -132,7 +141,7 @@ export default function SettingsPage() {
             className={`st-nav__item${activeSection === section.key ? ' is-active' : ''}`}
             aria-label={section.label}
             aria-pressed={activeSection === section.key}
-            onClick={() => setActiveSection(section.key)}
+            onClick={() => openSection(section.key)}
           >
             <span>{section.label}</span>
             <small>{section.hint}</small>

@@ -110,8 +110,8 @@ describe('Prompt 可视化卡片（整行布局，封面位于摘要下方）', 
     expect(img).toBeTruthy()
     fireEvent.error(img) // 模拟 rendition 缺失/损坏
 
+    await waitFor(() => expect(container.querySelector('.pp-card__preview')).toBeNull())
     expect(screen.queryByText('暂未生成')).toBeNull()
-    expect(container.querySelector('.pp-card__preview')).toBeNull()
     expect(container.querySelector('.pp-card__preview--empty')).toBeNull()
   })
 

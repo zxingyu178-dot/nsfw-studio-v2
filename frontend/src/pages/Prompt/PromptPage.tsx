@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 import { HistoryTab } from './HistoryTab'
 import { PromptTab } from './PromptTab'
@@ -9,7 +10,8 @@ type PromptPageTab = 'prompts' | 'recipes' | 'history'
 
 /** 提示词页（§三十七）：[我的 Prompt] [配方] [历史] */
 export default function PromptPage() {
-  const [tab, setTab] = useState<PromptPageTab>('prompts')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<PromptPageTab>(() => params.get('view') === 'history' ? 'history' : 'prompts')
 
   return (
     <>

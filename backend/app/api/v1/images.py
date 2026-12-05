@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session, get_storage
+from app.core.timeutil import utc_now_iso
 from app.core.errors import NotFoundError, ValidationError
 from app.core.filetypes import MAX_UPLOAD_BYTES, mime_for_suffix
 from app.schemas.image import (
@@ -53,13 +55,16 @@ def list_images(
     favorite: bool | None = Query(default=None),
     source: str | None = Query(default=None),
     kind: str | None = Query(default=None),
-    search: str | None = Query(default=None, description="按导入文件名搜索"),
+    search: str | None = Query(default=None, description="搜索提示词、任务提示词快照或导入文件名（与手机图库同口径）"),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
     status: str | None = Query(default=None, description="新审核状态过滤：NEW/KEEP/FAVORITE/REJECT/ARCHIVED"),
     category: str | None = Query(default=None, description="图库分类：anime/imported"),
     series: str | None = Query(default=None, description="创作系列（Job.series）；__none__ = 未归属系列"),
     model: str | None = Query(default=None, description="底模文件名（任务快照）；__none__ = 未记录底模"),
+    job_source: str | None = Query(default=None, description="提交来源分类：ai/web/resume/none"),
+    prompt_id: str | None = Query(default=None, description="提示词归属筛选：只保留该提示词产出的图片"),
+    prompt_version_id: str | None = Query(default=None, description="提示词版本筛选（必须与 prompt_id 同时使用）"),
     sort: str = Query(default="created_desc", description="created_desc/created_asc/favorite/size"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=40, ge=1, le=100),
@@ -84,19 +89,23 @@ def list_images(
         session, job_id=job_id, review_status=review_status, favorite=favorite,
         source=source, kind=kind, search=search, date_from=date_from, date_to=date_to,
         status=status, sort=sort, limit=eff_limit, offset=eff_offset,
-        category=category, series=series, model=model,
+        category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
     has_next = (eff_offset + len(items)) < total
     responses = [image_response(image) for image in items]
-    # 0024：回填系列与「第几天·第几段」标签（一次 IN 查询，不减既有分页性能量级）
-    series_map = image_service.job_series_map(
+    # 0024：回填系列与「第几天·第几段」标签；同时回填底模与提交来源（一次 IN 查询，
+    # 不减既有分页性能量级），供图库卡片悬停直接看到多模型/AI 直提信息。
+    meta_map = image_service.job_meta_map(
         session, [item.job_id for item in responses if item.job_id]
     )
     for item in responses:
-        info = series_map.get(item.job_id or "")
+        info = meta_map.get(item.job_id or "")
         if info:
             item.series = info["series"]
             item.series_ref = info["series_ref"]
+            item.model = info["model"]
+            item.job_source = info["job_source"]
     return ImageListResponse(
         items=responses, total=total,
         page=eff_page, page_size=eff_page_size, has_next=has_next,
@@ -114,6 +123,12 @@ def list_models(session: Session = Depends(get_session)) -> dict[str, object]:
     return {"items": image_service.list_models(session)}
 
 
+@router.get("/job-sources", summary="列出提交来源分类及图片数（图库「提交」下拉）")
+def list_job_sources(session: Session = Depends(get_session)) -> dict[str, object]:
+    """返回 [{value: ai|web|resume|none, count}]；口径与列表/统计的 job_source 过滤一致。"""
+    return {"items": image_service.job_source_options(session)}
+
+
 @router.get("/ids", summary="按图库筛选返回全部匹配图片 ID（上限 10000）")
 def list_image_ids(
     job_id: str | None = Query(default=None),
@@ -121,13 +136,16 @@ def list_image_ids(
     favorite: bool | None = Query(default=None),
     source: str | None = Query(default=None),
     kind: str | None = Query(default=None),
-    search: str | None = Query(default=None, description="按导入文件名搜索"),
+    search: str | None = Query(default=None, description="搜索提示词、任务提示词快照或导入文件名（与手机图库同口径）"),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
     status: str | None = Query(default=None, description="新审核状态过滤：NEW/KEEP/FAVORITE/REJECT/ARCHIVED"),
     category: str | None = Query(default=None, description="图库分类：anime/imported"),
     series: str | None = Query(default=None, description="创作系列（Job.series）；__none__ = 未归属系列"),
     model: str | None = Query(default=None, description="底模文件名（任务快照）；__none__ = 未记录底模"),
+    job_source: str | None = Query(default=None, description="提交来源分类：ai/web/resume/none"),
+    prompt_id: str | None = Query(default=None, description="提示词归属筛选：只保留该提示词产出的图片"),
+    prompt_version_id: str | None = Query(default=None, description="提示词版本筛选（必须与 prompt_id 同时使用）"),
     sort: str = Query(default="created_desc", description="created_desc/created_asc/favorite/size"),
     session: Session = Depends(get_session),
 ) -> dict[str, object]:
@@ -136,7 +154,8 @@ def list_image_ids(
         session, job_id=job_id, review_status=review_status, favorite=favorite,
         source=source, kind=kind, search=search, date_from=date_from, date_to=date_to,
         status=status, sort=sort, limit=limit,
-        category=category, series=series, model=model,
+        category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
     return {"ids": ids, "total": total, "truncated": total > limit, "limit": limit}
 
@@ -209,6 +228,10 @@ def list_job_groups(
     page_size: int = Query(default=20, ge=1, le=100),
     series: str | None = Query(default=None, description="创作系列（Job.series）；__none__ = 未归属系列"),
     model: str | None = Query(default=None, description="底模文件名（任务快照）；__none__ = 未记录底模"),
+    job_source: str | None = Query(default=None, description="提交来源分类：ai/web/resume/none"),
+    prompt_id: str | None = Query(default=None, description="提示词归属筛选：只统计该提示词产出的图片"),
+    prompt_version_id: str | None = Query(default=None, description="提示词版本筛选（必须与 prompt_id 同时使用）"),
+    search: str | None = Query(default=None, description="搜索提示词、任务提示词快照或导入文件名（未命中的图片不计入分组）"),
     session: Session = Depends(get_session),
 ) -> dict:
     """只含 completed/有产出图的 Job；按 Job created_at 倒序。
@@ -218,12 +241,22 @@ def list_job_groups(
     by-job/{job_id}/summary 完全一致。
     """
     groups, total = image_service.list_job_groups(
-        session, page=page, page_size=page_size, series=series, model=model
+        session, page=page, page_size=page_size, series=series, model=model,
+        job_source=job_source, search=search,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
     return {
         "items": groups, "total": total, "page": page, "page_size": page_size,
         "has_next": (page - 1) * page_size + len(groups) < total,
     }
+
+
+@router.get("/recent-production")
+def recent_production(session: Session = Depends(get_session)) -> dict[str, int]:
+    end = utc_now_iso()
+    start = (datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(minutes=10))
+    start_iso = start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return {"total": image_service.count_recent_finished_outputs(session, start_iso, end)}
 
 
 @router.get("/stats", response_model=ImageStatsResponse,
@@ -234,13 +267,16 @@ def image_stats(
     favorite: bool | None = Query(default=None),
     source: str | None = Query(default=None),
     kind: str | None = Query(default=None),
-    search: str | None = Query(default=None, description="按导入文件名搜索"),
+    search: str | None = Query(default=None, description="搜索提示词、任务提示词快照或导入文件名（与手机图库同口径）"),
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
     status: str | None = Query(default=None, description="新审核状态过滤：NEW/KEEP/FAVORITE/REJECT/ARCHIVED"),
     category: str | None = Query(default=None, description="图库分类：anime/imported"),
     series: str | None = Query(default=None, description="创作系列（Job.series）；__none__ = 未归属系列"),
     model: str | None = Query(default=None, description="底模文件名（任务快照）；__none__ = 未记录底模"),
+    job_source: str | None = Query(default=None, description="提交来源分类：ai/web/resume/none"),
+    prompt_id: str | None = Query(default=None, description="提示词归属筛选：只保留该提示词产出的图片"),
+    prompt_version_id: str | None = Query(default=None, description="提示词版本筛选（必须与 prompt_id 同时使用）"),
     session: Session = Depends(get_session),
 ) -> ImageStatsResponse:
     """返回命中过滤条件后的**全局**计数 {total, new, keep, reject, archived, favorites}。
@@ -252,7 +288,8 @@ def image_stats(
     return ImageStatsResponse(**image_service.image_stats(
         session, job_id=job_id, review_status=review_status, favorite=favorite,
         source=source, kind=kind, search=search, date_from=date_from, date_to=date_to,
-        status=status, category=category, series=series, model=model,
+        status=status, category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     ))
 
 
@@ -376,6 +413,11 @@ def image_to_workbench(image_id: str, session: Session = Depends(get_session)) -
     snapshot["seed_mode"] = "random"
     snapshot["seed"] = None
     return ImageWorkbenchResponse(image_id=image.id, seed=context.seed, snapshot=snapshot)
+
+
+@router.get("/{image_id}/execution-timing")
+def image_execution_timing(image_id: str, session: Session = Depends(get_session)):
+    return image_service.get_image_execution_timing(session, image_id)
 
 
 @router.get("/{image_id}/provenance", response_model=ImageProvenanceResponse,

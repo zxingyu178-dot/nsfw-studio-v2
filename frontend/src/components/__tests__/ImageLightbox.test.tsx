@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { ImageLightbox } from '../ImageLightbox'
 import type { ImageDTO } from '../../types/workbench'
 
@@ -154,4 +154,40 @@ describe('ImageLightbox 共享看图 Lightbox', () => {
     fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
     expect(onLoadMore).toHaveBeenCalledTimes(1)
   })
+})
+
+it('keeps a decoded frame, zoom and focused control when arrivals shift the active ID index', () => {
+  const { container, rerender, onClose, onNavigate } = renderAt(0)
+  const frame = container.querySelector<HTMLImageElement>('.lb-img')!
+  Object.defineProperty(frame, 'naturalWidth', { value: 800, configurable: true })
+  fireEvent.load(frame)
+  const loads: Array<{ onload?: () => void }> = []
+  class PendingImage {
+    onload?: () => void
+    constructor() { loads.push(this) }
+  }
+  vi.stubGlobal('Image', PendingImage)
+  try {
+    const zoom = screen.getByRole('button', { name: '放大' })
+    zoom.focus()
+    fireEvent.click(zoom)
+    expect(frame.src).toContain('/img_a/preview')
+    const transform = frame.style.transform
+    rerender(<ImageLightbox images={[images[2], ...images.slice(0, 2)]} index={1}
+      onClose={onClose} onNavigate={onNavigate} />)
+    expect(container.querySelector('.lb-img')).toBe(frame)
+    expect(frame.style.transform).toBe(transform)
+    expect(document.activeElement).toBe(zoom)
+    act(() => loads.at(-1)?.onload?.())
+    expect(frame.src).toContain('/img_a/content')
+
+    Object.defineProperty(frame, 'naturalWidth', { value: 800, configurable: true })
+    fireEvent.load(frame)
+    rerender(<ImageLightbox images={images} index={1} onClose={onClose} onNavigate={onNavigate} />)
+    expect(frame.src).toContain('/img_a/content')
+    act(() => loads.at(-1)?.onload?.())
+    expect(frame.src).toContain('/img_b/preview')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

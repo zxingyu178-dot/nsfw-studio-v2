@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ImageDTO } from '../../../types/workbench'
 import { GalleryCard } from './GalleryCard'
@@ -33,6 +33,33 @@ function declarationsFor(selectorFragment: string, property: string): string[] {
 }
 
 describe('GalleryCard 瀑布流布局', () => {
+  it('卡片可键盘聚焦，Enter/Space 打开详情且内部按钮不误触', () => {
+    const onCardClick = vi.fn()
+    const { container } = render(
+      <GalleryCard
+        image={portrait}
+        selected={false}
+        selectMode={false}
+        onCardClick={onCardClick}
+        onCardDoubleClick={vi.fn()}
+        onToggleFavorite={vi.fn()}
+      />,
+    )
+    const card = container.querySelector<HTMLElement>('.gal-card')!
+    const hit = container.querySelector<HTMLButtonElement>('.gal-card__hit')!
+    expect(card).not.toHaveAttribute('role', 'button')
+    expect(hit.tagName).toBe('BUTTON')
+    expect(hit.tabIndex).toBe(0)
+    fireEvent.keyDown(hit, { key: 'Enter' })
+    fireEvent.keyDown(hit, { key: ' ' })
+    expect(onCardClick).toHaveBeenCalledTimes(2)
+    // 内部收藏按钮的键盘事件不冒泡成打开卡片。
+    fireEvent.keyDown(screen.getByRole('button', { name: '收藏' }), { key: 'Enter' })
+    expect(onCardClick).toHaveBeenCalledTimes(2)
+    // 键盘焦点环收口到真实 button 命中层。
+    expect(declarationsFor('.gal-card__hit:focus-visible', 'outline')).toContain('2px solid var(--accent)')
+  })
+
   it('媒体容器按服务端宽高比预留高度，图片填满容器（避免加载瞬间抖动）', () => {
     // 媒体容器高度由 aspect-ratio 决定（height:auto 不保留固定高度）。
     expect(declarationsFor('.gal-card__media', 'height')).toEqual(['auto'])
@@ -83,6 +110,32 @@ describe('GalleryCard 瀑布流布局', () => {
     expect(image).not.toBeNull()
     expect(card?.querySelector(':scope > .gal-card__ratio')).toHaveTextContent('1088×1920')
     expect(card?.querySelector(':scope > .gal-card__overlay')).not.toBeNull()
+  })
+
+  it('覆盖层悬停显示底模短名与 AI 直提徽标', () => {
+    const generated: ImageDTO = {
+      ...portrait,
+      model: 'NoobAI-XL-v1.1.safetensors',
+      job_source: 'agent',
+    }
+    const { container } = render(
+      <GalleryCard
+        image={generated}
+        selected={false}
+        selectMode={false}
+        onCardClick={vi.fn()}
+        onCardDoubleClick={vi.fn()}
+        onToggleFavorite={vi.fn()}
+      />,
+    )
+
+    const card = container.querySelector('.gal-card')
+    expect(card).toHaveAttribute(
+      'title',
+      'generated · JOB-portrait · 底模 NoobAI-XL-v1.1 · AI 提交 · 待审核',
+    )
+    expect(card?.querySelector('.gal-card__overlay-model')).toHaveTextContent('底模 NoobAI-XL-v1.1')
+    expect(card?.querySelector('.gal-card__overlay-ai')).toHaveTextContent('AI')
   })
 
   it('外部导入图片在 title 与覆盖层中显示导入标识', () => {

@@ -114,7 +114,7 @@ def image_categories(session: Session, image_ids: list[str]) -> dict[str, list[s
         return result
     for category in ("anime", "imported"):
         query = image_service._apply_image_filters(
-            select(Image.id).where(Image.id.in_(result)), category=category,
+            select(Image.id).where(Image.id.in_(result)), session=session, category=category,
         )
         for image_id in session.scalars(query):
             result[image_id].append(category)
@@ -174,17 +174,33 @@ def details(session: Session, image: Image) -> dict[str, Any]:
     size_bytes = metadata.get("file_size")
     mime = metadata.get("mime_type")
     prompt_id, version_id, link_state = _prompt_link(session, image, job)
+    # 生成完成时间：优先图片元数据；当前引擎产物不写该字段时回退原任务完成时间。
+    generated_at = metadata.get("generated_at")
+    if not isinstance(generated_at, str) or not generated_at.strip():
+        generated_at = job.finished_at if job is not None else None
+    prompt_name = None
+    prompt_version_no = None
+    if prompt_id is not None:
+        prompt = session.get(Prompt, prompt_id)
+        if prompt is not None:
+            prompt_name = (prompt.name or "").strip() or None
+        if version_id is not None:
+            version = session.get(PromptVersion, version_id)
+            if version is not None:
+                prompt_version_no = version.version_no
     return {
         "image_id": image.id,
         "status": image.status,
         "created_at": image.created_at,
-        "generated_at": metadata.get("generated_at"),
+        "generated_at": generated_at,
         "width": image.width,
         "height": image.height,
         "positive_prompt": job.positive_prompt_snapshot if job is not None else None,
         "negative_prompt": job.negative_prompt_snapshot if job is not None else None,
         "prompt_id": prompt_id,
         "prompt_version_id": version_id,
+        "prompt_name": prompt_name,
+        "prompt_version_no": prompt_version_no,
         "link_state": link_state,
         "job_id": image.job_id,
         "module_id": job.module_id if job is not None else metadata.get("module_id"),

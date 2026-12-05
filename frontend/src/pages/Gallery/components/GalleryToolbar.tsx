@@ -1,7 +1,13 @@
-import type { MutableRefObject } from 'react'
+import { useEffect, useState, type MutableRefObject } from 'react'
 import { Button, Select } from '../../../components/ui'
 import { modelLabel, type ImageSort } from '../../../types/workbench'
-import type { GalleryCategory, GalleryModel, GallerySeries, GallerySource } from '../hooks/useGalleryQuery'
+import type {
+  GalleryCategory,
+  GalleryModel,
+  GallerySeries,
+  GallerySource,
+  GallerySubmitSource,
+} from '../hooks/useGalleryQuery'
 import {
   DENSITY_OPTIONS,
   FIT_OPTIONS,
@@ -33,9 +39,20 @@ const CATEGORY_OPTIONS: { value: GalleryCategory; label: string }[] = [
   { value: 'imported', label: '导入' },
 ]
 
+/** 提交来源四分类（固定顺序；none = 导入图/无 Job/未记录）。计数来自 /images/job-sources。 */
+const SUBMIT_OPTIONS: { value: Exclude<GallerySubmitSource, ''>; label: string }[] = [
+  { value: 'ai', label: 'AI 提交' },
+  { value: 'web', label: '网页提交' },
+  { value: 'resume', label: '续跑' },
+  { value: 'none', label: '未记录' },
+]
+
 interface GalleryToolbarProps {
   view: 'flat' | 'group'
   onToggleView: () => void
+  search: string
+  onSearchChange: (value: string) => void
+  searchInputRef: MutableRefObject<HTMLInputElement | null>
   source: GallerySource
   onSourceChange: (value: GallerySource) => void
   category: GalleryCategory
@@ -46,6 +63,9 @@ interface GalleryToolbarProps {
   model: GalleryModel
   onModelChange: (value: GalleryModel) => void
   modelOptions: { model: string; count: number }[]
+  submitSource: GallerySubmitSource
+  onSubmitSourceChange: (value: GallerySubmitSource) => void
+  submitSourceOptions: { value: string; count: number }[]
   sort: ImageSort
   onSortChange: (value: ImageSort) => void
   density: GalleryDensity
@@ -58,6 +78,7 @@ interface GalleryToolbarProps {
   onToggleSelect: () => void
   cleanupBusy: boolean
   onOpenCleanup: () => void
+  reviewActions?: React.ReactNode
   importProgress: { done: number; total: number } | null
   importInputRef: MutableRefObject<HTMLInputElement | null>
   onImportChange: (event: React.ChangeEvent<HTMLInputElement>) => void
@@ -65,14 +86,18 @@ interface GalleryToolbarProps {
 
 export function GalleryToolbar({
   view, onToggleView,
+  search, onSearchChange, searchInputRef,
   source, onSourceChange, sort, onSortChange,
   category, onCategoryChange,
   series, onSeriesChange, seriesOptions,
   model, onModelChange, modelOptions,
+  submitSource, onSubmitSourceChange, submitSourceOptions,
   density, onDensityChange, layout, onLayoutChange, fit, onFitChange,
   selectMode, onToggleSelect,
-  cleanupBusy, onOpenCleanup, importProgress, importInputRef, onImportChange,
+  reviewActions, cleanupBusy, onOpenCleanup, importProgress, importInputRef, onImportChange,
 }: GalleryToolbarProps) {
+  const [searchDraft, setSearchDraft] = useState(search)
+  useEffect(() => setSearchDraft(search), [search])
   return (
     <div className="gal-toolbar gal-toolbar--filters">
       <div className="gal-segmented" role="group" aria-label="视图切换">
@@ -89,6 +114,51 @@ export function GalleryToolbar({
           按任务查看
         </Button>
       </div>
+      <form
+        className="gal-search"
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault()
+          onSearchChange(searchDraft.trim())
+        }}
+      >
+        <input
+          ref={searchInputRef}
+          className="ds-input gal-search__input"
+          aria-label="搜索图库"
+          aria-keyshortcuts="/"
+          title="按 / 快速聚焦搜索"
+          placeholder="搜索提示词 / 文件名（回车）"
+          value={searchDraft}
+          onChange={(event) => setSearchDraft(event.target.value)}
+          onKeyDown={(event) => {
+            // 输入框内 Escape 只清空搜索，不冒泡到图库其它快捷键。
+            if (event.key !== 'Escape' || (!searchDraft && !search)) return
+            event.preventDefault()
+            event.stopPropagation()
+            setSearchDraft('')
+            onSearchChange('')
+          }}
+        />
+        <Button size="sm" variant="secondary" type="submit">搜索</Button>
+        {search && (
+          <Button
+            size="sm" variant="ghost" type="button"
+            onClick={() => { setSearchDraft(''); onSearchChange('') }}
+          >
+            清除
+          </Button>
+        )}
+      </form>
+      <Select
+          aria-label="排序"
+          value={sort}
+          onChange={(event) => onSortChange(event.target.value as ImageSort)}
+          options={SORT_OPTIONS.map(({ value, label }) => ({ value, label }))}
+      />
+      <details className="gal-toolbar__advanced">
+        <summary className="ds-btn ds-btn--secondary ds-btn--sm">高级</summary>
+        <div className="gal-toolbar__advanced-panel">
       <Select
           aria-label="分类"
           value={category}
@@ -128,17 +198,24 @@ export function GalleryToolbar({
               : []),
           ]}
       />
+      {/* 提交来源：AI 直提/网页/续跑/未记录；候选计数来自 /api/v1/images/job-sources */}
+      <Select
+          aria-label="提交"
+          value={submitSource}
+          onChange={(event) => onSubmitSourceChange(event.target.value as GallerySubmitSource)}
+          options={[
+            { value: '', label: '提交：全部' },
+            ...SUBMIT_OPTIONS.map(({ value, label }) => {
+              const option = submitSourceOptions.find((item) => item.value === value)
+              return { value, label: option ? `${label}（${option.count}）` : label }
+            }),
+          ]}
+      />
       <Select
           aria-label="来源"
           value={source}
           onChange={(event) => onSourceChange(event.target.value as GallerySource)}
           options={SOURCE_OPTIONS.map(({ value, label }) => ({ value, label }))}
-      />
-      <Select
-          aria-label="排序"
-          value={sort}
-          onChange={(event) => onSortChange(event.target.value as ImageSort)}
-          options={SORT_OPTIONS.map(({ value, label }) => ({ value, label }))}
       />
       <Select
           aria-label="网格密度"
@@ -159,7 +236,10 @@ export function GalleryToolbar({
           options={FIT_OPTIONS.map(({ value, label }) => ({ value, label }))}
       />
 
+        </div>
+      </details>
       <span className="gal-toolbar__spacer" />
+      {reviewActions}
 
       <Button
         size="sm" variant={selectMode ? 'primary' : 'secondary'}

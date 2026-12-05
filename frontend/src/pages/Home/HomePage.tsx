@@ -1,208 +1,215 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { imageApi } from '../../api/client'
-import { ImageLightbox } from '../../components/ImageLightbox'
-import { IconCheck, IconGrid, IconImage, IconQueue } from '../../components/ui/icons'
-import { IconActualSize, IconNext, IconQuote, IconSpark } from '../../components/ui/ui3'
-import { useJobStore } from '../../stores/jobStore'
-import { imagePreviewUrl, imageThumbUrl, normalizeImageStatus, type ImageDTO, type ImageStatsResponse } from '../../types/workbench'
-import { CanvasStage } from '../Generate/workbench/CanvasStage'
+import { Link, useLocation } from 'react-router-dom'
+import { imageApi, mobileReviewApi, type MobileReviewRuntimeState } from '../../api/client'
+import { subscribeJobOutput, useJobStore } from '../../stores/jobStore'
+import { imagePreviewUrl, shortJobId, type ImageDTO } from '../../types/workbench'
+import { QueuePanel } from '../Generate/components/QueuePanel'
+import { newestFirst, RecentQuickReview } from './RecentQuickReview'
 import './home.css'
 
-const RECENT_LIMIT = 7
-const VISIBLE_STATUSES = ['NEW', 'KEEP', 'ARCHIVED'] as const
-const TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+const noImages: ImageDTO[] = []
 
-const QUICK_LINKS = [
-  { to: '/generate', label: '新建', Icon: IconSpark },
-  { to: '/gallery?status=NEW&review=1', label: '审核', Icon: IconCheck },
-  { to: '/gallery', label: '图库', Icon: IconGrid },
-  { to: '/prompts', label: '词库', Icon: IconQuote },
-]
-
-interface HomeData {
-  images: ImageDTO[]
-  stats: ImageStatsResponse
-  today: number
-}
-
-async function readHome(): Promise<HomeData> {
-  const midnight = new Date()
-  midnight.setHours(0, 0, 0, 0)
-
-  const [stats, today, pages] = await Promise.all([
-    imageApi.stats(),
-    imageApi.stats({ date_from: midnight.toISOString(), source: 'comfyui' }),
-    Promise.all(VISIBLE_STATUSES.map(status => imageApi.list({
-      status, sort: 'created_desc', page: 1, page_size: RECENT_LIMIT,
-    }))),
-  ])
-
-  const uniqueImages = new Map<string, ImageDTO>()
-  for (const { items } of pages) {
-    for (const image of items) {
-      if (normalizeImageStatus(image) !== 'REJECT') uniqueImages.set(image.id, image)
-    }
-  }
-  const images = [...uniqueImages.values()]
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id))
-    .slice(0, RECENT_LIMIT)
-
-  return { images, stats, today: today.total }
+const bridgeLabels: Record<MobileReviewRuntimeState, string> = {
+  RUNNING: '在线',
+  STOPPED: '离线',
+  STARTING: '启动中',
+  STOPPING: '停止中',
+  PORT_CONFLICT: '端口冲突',
+  ERROR: '故障',
 }
 
 export default function HomePage() {
-  const { queue } = useJobStore()
-  const liveJob = queue?.running?.status === 'RUNNING' ? queue.running : null
-  const runningId = liveJob?.id ?? null
-  const previousRunningId = useRef<string | null>(null)
-  const [data, setData] = useState<HomeData | null>(null)
+  const { queue, snapshotFailed, sseConnected } = useJobStore()
+  const running = snapshotFailed ? null : queue?.running
+  const { hash } = useLocation()
+  const runningId = running?.id
+  const stage = running?.stages.find(item => item.status === 'RUNNING')
+  const produced = running ? new Set(running.items.flatMap(item => item.image_id ? [item.image_id] : [])).size : null
+  const [images, setImages] = useState<ImageDTO[] | null>(null)
+  const [quickReview, setQuickReview] = useState<{ selected: ImageDTO | null } | null>(null)
+  const [imageReload, setImageReload] = useState(0)
+  const rejected = useRef(new Set<string>())
+  const completedCount = running?.completed_count
+
   const [failed, setFailed] = useState(false)
-  const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
-  const [lightboxId, setLightboxId] = useState<string | null>(null)
-  const [badPreview, setBadPreview] = useState<string | null>(null)
+
+  const [rate, setRate] = useState<number | 'offline' | null>(null)
+  const [bridge, setBridge] = useState<MobileReviewRuntimeState | null>(null)
 
   useEffect(() => {
-    let active = true
-    void readHome().then(
-      result => {
-        if (!active) return
-        setData(result)
-        setFailed(false)
-        setLoading(false)
-      },
-      () => {
-        if (!active) return
-        setFailed(true)
-        setLoading(false)
-      },
-    )
-    return () => { active = false }
+    let request: AbortController | undefined
+    function refresh() {
+      if (document.visibilityState === 'hidden') return
+      request?.abort()
+      const current = new AbortController()
+      request = current
+      if (!navigator.onLine) {
+        setRate('offline')
+        setBridge(null)
+        return
+      }
+      void imageApi.recentProduction(current.signal).then(
+        result => { if (!current.signal.aborted) setRate(result.total) },
+        () => { if (!current.signal.aborted) setRate(null) },
+      )
+      void mobileReviewApi.runtime(current.signal).then(
+        result => { if (!current.signal.aborted) setBridge(result.state) },
+        () => { if (!current.signal.aborted) setBridge(null) },
+      )
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', refresh)
+    return () => {
+      request?.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', refresh)
+    }
   }, [reload])
 
   useEffect(() => {
-    const previous = previousRunningId.current
-    previousRunningId.current = runningId
-    if (previous && previous !== runningId) setReload(key => key + 1)
-  }, [runningId])
+    let timer: number | undefined
+    function output() {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => setImageReload(value => value + 1), 300)
+    }
+    const unsubscribe = subscribeJobOutput(output)
+    return () => { unsubscribe(); window.clearTimeout(timer) }
+  }, [])
 
-  function refresh() {
-    setBadPreview(null)
-    setFailed(false)
-    setLoading(true)
-    setReload(key => key + 1)
+  useEffect(() => {
+    function refreshImages() {
+      if (document.visibilityState === 'visible') setImageReload(value => value + 1)
+    }
+    const timer = sseConnected ? undefined : window.setInterval(refreshImages, 30_000)
+    document.addEventListener('visibilitychange', refreshImages)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshImages)
+    }
+  }, [sseConnected])
+
+  useEffect(() => {
+    let active = true
+    void Promise.all((['NEW', 'KEEP', 'ARCHIVED'] as const).map(status => imageApi.list({
+      status, sort: 'created_desc', page: 1, page_size: 6,
+    }))).then(pages => {
+      if (!active) return
+      const unique = new Map(pages.flatMap(page => page.items.map(image => [image.id, image] as const)))
+      setImages([...unique.values()].filter(image => !rejected.current.has(image.id)).sort(newestFirst).slice(0, 6))
+      setFailed(false)
+    }, () => {
+      if (active) setFailed(true)
+    })
+    return () => { active = false }
+  }, [runningId, completedCount, reload, imageReload, sseConnected])
+
+  useEffect(() => {
+    if (hash === '#production-queue') document.getElementById('production-queue')?.scrollIntoView()
+  }, [hash])
+
+  const [desktop, setDesktop] = useState(() => window.matchMedia?.('(min-width: 901px)').matches ?? false)
+  useEffect(() => {
+    const media = window.matchMedia?.('(min-width: 901px)')
+    if (!media) return
+    const update = () => setDesktop(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+
+  function onRejected(id: string) {
+    rejected.current.add(id)
+    setImages(list => list?.filter(image => image.id !== id) ?? null)
   }
 
-  const images = data?.images ?? []
-  const latest = images[0]
-  const recentOffset = liveJob ? 0 : 1
-  const recentImages = images.slice(recentOffset)
-  const lightboxIndex = images.findIndex(image => image.id === lightboxId)
-  const latestTime = latest ? new Date(latest.created_at) : null
-  const validTime = latestTime && Number.isFinite(latestTime.valueOf())
-  const metrics = [
-    { label: '今日出图', value: data?.today, to: null },
-    { label: '待审', value: data?.stats.new, to: '/gallery?status=NEW' },
-    { label: '保留', value: data?.stats.keep, to: '/gallery?status=KEEP' },
-    { label: '废片', value: data?.stats.reject, to: '/gallery?status=REJECT' },
-  ]
+  const overview = <>
+      <section className="production__status" aria-label="服务概况">
+        <span data-tone={snapshotFailed || !queue ? 'unknown' : queue.worker.running ? 'ok' : 'error'}>
+          队列 Worker · {snapshotFailed || !queue ? '未知' : queue.worker.running ? '在线' : '离线'}
+        </span>
+        <span data-tone={snapshotFailed || !queue ? 'unknown' : queue.worker.queue_paused ? 'warn' : queue.worker.running ? 'ok' : 'error'}>
+          {snapshotFailed || !queue ? '队列状态未知' : queue.worker.queue_paused ? '队列已暂停' : queue.worker.running ? '队列可调度' : '队列未运行'}
+        </span>
+        <span data-tone={bridge === 'RUNNING' ? 'ok' : bridge === 'ERROR' || bridge === 'PORT_CONFLICT' ? 'error' : 'unknown'}>
+          手机审核桥 · {bridge ? bridgeLabels[bridge] : '未知'}
+        </span>
+        <Link className="ds-btn ds-btn--ghost ds-btn--sm" to="/settings?section=runtime">管理手机审核桥</Link>
+        <span data-tone="unknown">过滤口 · 未接入</span>
+      </section>
+      <div className="production__metrics">
+        <section aria-labelledby="production-rate">
+          <h2 id="production-rate">最近 10 分钟出图</h2>
+          {typeof rate === 'number' ? <>
+            <p className="production__count"><strong>{(rate / 10).toFixed(1)}</strong> 张 / 分钟</p>
+            <p>{rate} 张成品入库</p>
+          </> : <p>{rate === 'offline' ? '连接离线' : '统计未知'}</p>}
+        </section>
+        <section aria-labelledby="production-current">
+          <h2 id="production-current">当前批次</h2>
+          {snapshotFailed || !queue ? <p role="status">{snapshotFailed ? '队列状态暂不可用' : '正在读取队列'}</p> : running ? <>
+            <p className="production__count">已出 <strong>{produced}</strong> / 计划 {running.requested_count} 张</p>
+            <progress aria-label="本批出图进度" value={produced ?? 0} max={running.requested_count} />
+            <p>批次 {shortJobId(running.id)}{stage && <> · {stage.module_id}</>}</p>
+          </> : <p>暂无运行批次</p>}
+        </section>
+        <section aria-labelledby="production-waiting">
+          <h2 id="production-waiting">待运行</h2>
+          {snapshotFailed || !queue ? <p>状态未知</p> : <>
+            <p className="production__count"><strong>{queue.queued.length}</strong> 批</p>
+            <p>{queue.paused.length} 批暂停</p>
+          </>}
+        </section>
+      </div>
+  </>
 
   return (
-    <div className="studio-home" aria-busy={loading}>
-      {failed && (
-        <div className="studio-home__error" role="alert">
-          首页数据加载失败
-          <button type="button" className="studio-home__button" onClick={refresh}>重试</button>
-        </div>
-      )}
-      {liveJob ? (
-        <section className="studio-home__hero studio-home__live" aria-label="实时生成预览">
-          <CanvasStage key={liveJob.id} job={liveJob} />
-        </section>
-      ) : (
-        <section className="studio-home__hero" aria-label="最新作品">
-          <div className="studio-home__frame">
-            {latest && badPreview !== latest.id ? (
-              <button className="studio-home__preview" type="button" onClick={() => setLightboxId(latest.id)} aria-label="查看最新作品">
-                <img src={imagePreviewUrl(latest.id)} alt="最新作品" onError={() => setBadPreview(latest.id)} />
-              </button>
-            ) : (
-              <div className="studio-home__placeholder">
-                <IconImage size={24} />
-                <strong>{latest ? '预览暂不可用' : loading ? '正在读取最新作品' : failed ? '最新作品暂不可用' : '还没有作品'}</strong>
-                {latest ? (
-                  <button className="studio-home__button" type="button" onClick={() => setLightboxId(latest.id)}>查看大图</button>
-                ) : !loading && !failed && (
-                  <Link className="studio-home__primary" to="/generate">去创作</Link>
-                )}
-              </div>
-            )}
-            {latest && (
-              <div className="studio-home__tags" aria-label="作品信息">
-                <span>{latest.width} × {latest.height}</span>
-                {normalizeImageStatus(latest) === 'NEW' && <span className="studio-home__pending">待审</span>}
-              </div>
-            )}
+    <div className="production">
+      {!desktop && overview}
+      <div className="production__columns">
+        {desktop ? <RecentQuickReview inline images={images ?? noImages} selected={null} onClose={() => {}} onRejected={onRejected}
+          loading={!images && !failed} loadFailed={failed} onRetryLoad={() => {
+            setFailed(false)
+            setImageReload(value => value + 1)
+          }} /> :
+        <section className="production__panel production__mobile-preview" aria-labelledby="production-recent">
+          <div className="production__links">
+            <h2 id="production-recent">最近入库</h2>
+            <button type="button" className="ds-btn ds-btn--secondary ds-btn--sm"
+              onClick={() => setQuickReview({ selected: images?.[0] ?? null })}>快审</button>
+            <Link className="ds-btn ds-btn--ghost ds-btn--sm" to="/gallery">打开图库</Link>
+            <Link className="ds-btn ds-btn--ghost ds-btn--sm" to="/gallery?status=NEW&review=1">继续审核</Link>
+            <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" onClick={() => setReload(value => value + 1)}>刷新</button>
           </div>
-          {latest && (
-            <div className="studio-home__meta">
-              {validTime && <time dateTime={latest.created_at}>{TIME_FORMAT.format(latestTime)}</time>}
-              <span>{latest.source === 'import' ? '导入作品' : '生成作品'}</span>
-              <button className="studio-home__button" type="button" onClick={() => setLightboxId(latest.id)}>
-                <IconActualSize /> 查看大图
+          {failed && <p role="alert">最近入库读取失败</p>}
+          {!failed && !images?.length && <p>{images ? '暂无入库作品' : '正在读取最近入库'}</p>}
+          {!!images?.length && <div className="production__strip">
+            {images.map((image, index) => (
+              <button type="button" key={image.id} onClick={() => setQuickReview({ selected: image })}
+                aria-label={'快审入库作品 ' + (index + 1)}>
+                <img src={imagePreviewUrl(image.id)} alt="" loading="lazy" />
               </button>
-            </div>
-          )}
-        </section>
-      )}
-      <aside className="studio-home__side" aria-label="图像与队列概览">
-        <div className="studio-home__metrics">
-          {metrics.map(({ label, value, to }) => {
-            const contents = <><span>{label}</span><strong>{value?.toLocaleString('zh-CN') ?? '—'}</strong></>
-            return to
-              ? <Link key={label} to={to} className="studio-home__metric">{contents}</Link>
-              : <div key={label} className="studio-home__metric">{contents}</div>
-          })}
+            ))}
+          </div>}
+        </section>}
+        <div id="production-queue" className="production__panel">
+          {desktop && overview}
+          {!snapshotFailed && queue ? <QueuePanel compactMaintenance /> : <h2>生产队列</h2>}
         </div>
-        <Link className="studio-home__queue" to="/generate">
-          <IconQueue />
-          {queue ? (
-            <span>{queue.running ? 1 : 0} 运行 <span>{queue.queued.length} 排队</span>{queue.paused.length > 0 && <span>{queue.paused.length} 暂停</span>}</span>
-          ) : <span>查看队列</span>}
-          <IconNext />
-        </Link>
-        <div className="studio-home__quick">
-          {QUICK_LINKS.map(({ to, label, Icon }) => (
-            <Link key={label} to={to}><Icon size={18} />{label}</Link>
-          ))}
-        </div>
-        {!!data?.stats.new && <Link className="studio-home__primary" to="/gallery?status=NEW&review=1"><IconCheck />继续审核</Link>}
-        <section className="studio-home__recent">
-          <div className="studio-home__recent-header">
-            <h2>最近作品</h2>
-            <button className="studio-home__button" type="button" onClick={refresh} disabled={loading}>刷新</button>
-            <Link to="/gallery">全部</Link>
-          </div>
-          {recentImages.length > 0 ? (
-            <div className="studio-home__recent-grid">
-              {recentImages.map((image, index) => (
-                <button type="button" key={image.id} onClick={() => setLightboxId(image.id)} aria-label={'查看最近作品 ' + (index + 1)}>
-                  <img src={imageThumbUrl(image.id)} alt="" loading="lazy" />
-                </button>
-              ))}
-            </div>
-          ) : <p>{loading ? '正在读取' : failed ? '暂不可用' : '暂无更多作品'}</p>}
-        </section>
-      </aside>
-      {lightboxIndex >= 0 && (
-        <ImageLightbox
-          images={images}
-          index={lightboxIndex}
-          onClose={() => setLightboxId(null)}
-          onNavigate={(index) => setLightboxId(images[index]?.id ?? null)}
-        />
-      )}
+      </div>
+      {quickReview && <RecentQuickReview images={images ?? noImages} selected={quickReview.selected}
+        onClose={() => setQuickReview(null)} onRejected={onRejected} />}
+      <div className="production__tools">
+        <details><summary>手动补单</summary><Link to="/generate">打开手动工作台</Link></details>
+        <details><summary>更多工具</summary><div className="production__links">
+
+          <Link to="/prompts">词库、配方与历史</Link><Link to="/assets">素材</Link><Link to="/settings">设置</Link>
+        </div></details>
+      </div>
     </div>
   )
 }

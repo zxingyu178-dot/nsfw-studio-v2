@@ -3,11 +3,13 @@ import { useNavigate } from 'react-router-dom'
 import { ApiRequestError, assetApi, imageApi, jobApi, promptApi } from '../api/client'
 import { formatDateTime } from '../utils/format'
 import { Button, Field, Input, Select } from './ui'
+import { promptLinkLabel, resolveImageTime, usePromptLink } from './imageMeta'
 import {
   ASSET_TYPES,
   MODULE_LABEL,
   imageContentUrl,
   jobSourceDisplayLabel,
+  jobSourceFilterValue,
   normalizeImageStatus,
   shortJobId,
   snapshotModelName,
@@ -33,9 +35,18 @@ export interface LightboxInfoPanelProps {
   onDeleted: (imageId: string) => void
   /** 按当前图片的实际底模筛选图库（原始文件名；缺省时不显示入口）。 */
   onFilterModel?: (model: string) => void
+  /** 只看此任务：跳到同一 Job 的全部产出（与手机「同任务」同口径）。 */
+  onFilterJob?: (jobId: string) => void
+  /** 只看此提交来源：AI 提交 / 网页提交 / 续跑（与图库「提交」筛选同口径）。 */
+  onFilterSubmitSource?: (source: 'ai' | 'web' | 'resume') => void
+  /** 只看同提示词版本：跳到该版本产出的全部图片（与手机图库同口径）。 */
+  onFilterPromptVersion?: (promptId: string, versionId: string) => void
 }
 
-export function LightboxInfoPanel({ image, onUpdated, onDeleted, onFilterModel }: LightboxInfoPanelProps) {
+export function LightboxInfoPanel({
+  image, onUpdated, onDeleted, onFilterModel, onFilterJob, onFilterSubmitSource,
+  onFilterPromptVersion,
+}: LightboxInfoPanelProps) {
   const navigate = useNavigate()
   const [job, setJob] = useState<JobDTO | null>(null)
   const [provenance, setProvenance] = useState<ImageProvenanceDTO | null>(null)
@@ -189,6 +200,10 @@ export function LightboxInfoPanel({ image, onUpdated, onDeleted, onFilterModel }
   const modelValue = job ? snapshotModelValue(job) : null
   const model = job ? snapshotModelName(job) : null
   const submitSource = job ? jobSourceDisplayLabel(job.source) : null
+  const submitSourceValue = job ? jobSourceFilterValue(job.source) : null
+  const promptLink = usePromptLink(job)
+  const promptLabel = promptLinkLabel(promptLink)
+  const imageTime = resolveImageTime(image, job)
 
   return (
     <aside className="lb-side" aria-label="图片信息">
@@ -198,16 +213,58 @@ export function LightboxInfoPanel({ image, onUpdated, onDeleted, onFilterModel }
         <dl className="lb-side__fields">
           <dt>尺寸</dt>
           <dd>{image.width} × {image.height}</dd>
-          <dt>生成时间</dt>
-          <dd>{formatDateTime(image.created_at)}</dd>
+          <dt>{imageTime.label}</dt>
+          <dd>{formatDateTime(imageTime.value)}</dd>
           <dt>Seed</dt>
           <dd>{image.seed ?? '—'}</dd>
           <dt>来源 Job</dt>
-          <dd>{image.job_id ? shortJobId(image.job_id) : '—（导入图片）'}</dd>
+          <dd>
+            {image.job_id ? shortJobId(image.job_id) : '—（导入图片）'}
+            {image.job_id && onFilterJob && (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="lb-model-filter-btn"
+                onClick={() => onFilterJob(image.job_id as string)}
+              >
+                只看此任务
+              </Button>
+            )}
+          </dd>
           <dt>模块</dt>
           <dd>{moduleLabel}</dd>
+          {promptLabel && (
+            <>
+              <dt>提示词</dt>
+              <dd>
+                {promptLabel}
+                {promptLink?.versionId && onFilterPromptVersion && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="lb-model-filter-btn"
+                    onClick={() => onFilterPromptVersion(promptLink.promptId, promptLink.versionId as string)}
+                  >
+                    只看此版本
+                  </Button>
+                )}
+              </dd>
+            </>
+          )}
           <dt>提交来源</dt>
-          <dd>{submitSource ?? '—'}</dd>
+          <dd>
+            {submitSource ?? '—'}
+            {submitSourceValue && onFilterSubmitSource && (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="lb-model-filter-btn"
+                onClick={() => onFilterSubmitSource(submitSourceValue)}
+              >
+                只看「{submitSource}」
+              </Button>
+            )}
+          </dd>
           <dt>底模</dt>
           <dd>
             {model ?? '—'}

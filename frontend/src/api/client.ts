@@ -400,6 +400,12 @@ export interface ImageListParams {
   series?: string | null
   /** 底模文件名（任务快照）；'__none__' = 未记录底模 */
   model?: string | null
+  /** 提交来源分类：ai（AI/Agent 直提）/ web / resume / none（无 Job 或未记录） */
+  job_source?: string | null
+  /** 提示词归属筛选：只保留该提示词产出的图片（与手机图库同口径） */
+  prompt_id?: string | null
+  /** 提示词版本筛选；必须与 prompt_id 同时使用 */
+  prompt_version_id?: string | null
   /** Phase 0.11 新审核状态筛选 */
   status?: ImageReviewStatus | null
   /** Phase 0.11 排序 */
@@ -436,6 +442,12 @@ export interface ImageStatsParams {
   series?: string | null
   /** 底模文件名（任务快照）；'__none__' = 未记录底模 */
   model?: string | null
+  /** 提交来源分类：ai（AI/Agent 直提）/ web / resume / none（无 Job 或未记录） */
+  job_source?: string | null
+  /** 提示词归属筛选：只统计该提示词产出的图片 */
+  prompt_id?: string | null
+  /** 提示词版本筛选；必须与 prompt_id 同时使用 */
+  prompt_version_id?: string | null
   review_status?: ReviewStatus | null
   favorite?: boolean | null
   source?: string | null
@@ -465,8 +477,15 @@ export const imageApi = {
   models(): Promise<{ items: { model: string; count: number }[] }> {
     return request('/api/v1/images/models')
   },
+  /** 提交来源分类清单（[{value: ai|web|resume|none, count}]），供图库「提交」下拉。 */
+  jobSources(): Promise<{ items: { value: string; count: number }[] }> {
+    return request('/api/v1/images/job-sources')
+  },
   /** Phase 0.12：全局图库统计（与 list 同过滤口径；SQL 单行聚合）。
    *  各状态计数与收藏计数都是命中过滤后的全局数字；favorites 为独立 favorite=true 交叉计数。 */
+  recentProduction(signal?: AbortSignal): Promise<{ total: number }> {
+    return request('/api/v1/images/recent-production', { signal, cache: 'no-store' })
+  },
   stats(params: ImageStatsParams = {}): Promise<ImageStatsResponse> {
     return request(`/api/v1/images/stats${buildQuery(params)}`)
   },
@@ -501,7 +520,7 @@ export const imageApi = {
     return request('/api/v1/images/cleanup-rejected', jsonInit('POST', body))
   },
   /** Phase 0.11.1：按任务聚合分页（替代逐 Job summary 的 N+1；可翻到早期任务） */
-  jobGroups(params: { page?: number; page_size?: number; series?: string | null; model?: string | null } = {}): Promise<ImagePage<ImageJobGroupDTO>> {
+  jobGroups(params: { page?: number; page_size?: number; series?: string | null; model?: string | null; job_source?: string | null; search?: string | null; prompt_id?: string | null; prompt_version_id?: string | null } = {}): Promise<ImagePage<ImageJobGroupDTO>> {
     return request(`/api/v1/images/job-groups${buildQuery(params)}`)
   },
   /** Phase 0.11.1：后台回填历史缩略图（单 worker / 低并发，不占 GPU） */
@@ -532,6 +551,9 @@ export const imageApi = {
     return request(`/api/v1/images/${id}/versions`)
   },
   /** Image Provenance（Task10）：来源任务 / Stage / 模块 / 双指纹 / Seed */
+  executionTiming(id: string): Promise<{ duration_ms: number; kind: 'generation' | 'stage' } | null> {
+    return request(`/api/v1/images/${encodeURIComponent(id)}/execution-timing`)
+  },
   provenance(id: string): Promise<ImageProvenanceDTO> {
     return request(`/api/v1/images/${id}/provenance`)
   },
@@ -639,8 +661,8 @@ export interface PairedDeviceDTO {
  * 注意：设备列表 / 撤销设备依赖 /mobile-review/devices 管理端点；后端未就绪时本组件优雅降级为提示。
  */
 export const mobileReviewApi = {
-  runtime(): Promise<MobileReviewRuntimeDTO> {
-    return request('/api/v1/mobile-review/runtime')
+  runtime(signal?: AbortSignal): Promise<MobileReviewRuntimeDTO> {
+    return request('/api/v1/mobile-review/runtime', { signal, cache: 'no-store' })
   },
   start(): Promise<MobileReviewRuntimeDTO> {
     return request('/api/v1/mobile-review/runtime/start', jsonInit('POST', {}))

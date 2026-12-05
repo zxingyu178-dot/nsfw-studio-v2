@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { imageApi, jobApi } from '../../api/client'
 import GalleryPage from './GalleryPage'
@@ -107,11 +107,12 @@ describe('Gallery 单击抽屉 / 双击 Lightbox 区分', () => {
     fireEvent.click(cards[0])
     fireEvent.doubleClick(cards[0])
 
-    await screen.findByRole('dialog', { name: '图片预览' })
+    const lightbox = await screen.findByRole('dialog', { name: '图片预览' })
     expect(await screen.findByText('底模')).toBeInTheDocument()
     expect(await screen.findByText('NoobAI-XL-v1.1')).toBeInTheDocument()
     expect(await screen.findByText('提交来源')).toBeInTheDocument()
-    expect(await screen.findByText('AI 提交')).toBeInTheDocument()
+    // 工具栏「提交」下拉也有同名 option：必须在灯箱信息栏内断言
+    expect(await within(lightbox).findByText('AI 提交')).toBeInTheDocument()
 
     fireEvent.click(await screen.findByRole('button', { name: '只看此底模' }))
     await waitFor(() => {
@@ -120,6 +121,44 @@ describe('Gallery 单击抽屉 / 双击 Lightbox 区分', () => {
     expect(await screen.findByLabelText('底模')).toHaveValue('NoobAI-XL-v1.1.safetensors')
     expect(vi.mocked(imageApi.list).mock.calls.some(
       ([params]) => (params as { model?: string }).model === 'NoobAI-XL-v1.1.safetensors',
+    )).toBe(true)
+  })
+
+  it('Lightbox 信息栏可一键只看此提交来源', async () => {
+    vi.mocked(jobApi.get).mockResolvedValue({
+      id: 'job_1', source: 'agent',
+      positive_prompt_snapshot: 'lightbox prompt', negative_prompt_snapshot: '',
+    } as never)
+    const { container } = renderPage()
+    await screen.findByText('共 3 张')
+    const cards = container.querySelectorAll('.gal-card')
+    fireEvent.click(cards[0])
+    fireEvent.doubleClick(cards[0])
+
+    const lightbox = await screen.findByRole('dialog', { name: '图片预览' })
+    fireEvent.click(await within(lightbox).findByRole('button', { name: '只看「AI 提交」' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '图片预览' })).not.toBeInTheDocument()
+    })
+    expect(vi.mocked(imageApi.list).mock.calls.some(
+      ([params]) => (params as { job_source?: string }).job_source === 'ai',
+    )).toBe(true)
+  })
+
+  it('Lightbox 信息栏可一键只看此任务', async () => {
+    const { container } = renderPage()
+    await screen.findByText('共 3 张')
+    const cards = container.querySelectorAll('.gal-card')
+    fireEvent.click(cards[0])
+    fireEvent.doubleClick(cards[0])
+
+    await screen.findByRole('dialog', { name: '图片预览' })
+    fireEvent.click(await screen.findByRole('button', { name: '只看此任务' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '图片预览' })).not.toBeInTheDocument()
+    })
+    expect(vi.mocked(imageApi.list).mock.calls.some(
+      ([params]) => (params as { job_id?: string }).job_id === 'job_1',
     )).toBe(true)
   })
 

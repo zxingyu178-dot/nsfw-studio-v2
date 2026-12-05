@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.errors import NotFoundError, ValidationError
 from app.core.filetypes import (
@@ -50,6 +50,13 @@ IMAGE_KIND_DIRS = {
 }
 ASSET_IMAGES_DIR = "assets/images"
 IMAGE_IDS_LIMIT = 10_000
+
+# 图库「提交」筛选（Job.source 归一化后分类）：
+# ai = AI/Agent 直接提交（agent/doubao）；web = 网页提交；resume = 续跑；
+# none = 无 Job（导入图）/ Job 缺失 / 来源为空或不在已知集合。
+JOB_SOURCE_FILTER_VALUES = ("ai", "web", "resume", "none")
+_AI_JOB_SOURCES = ("agent", "doubao")
+_KNOWN_JOB_SOURCES = ("web", "resume", "agent", "doubao")
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +143,41 @@ def root_image_of(session: Session, image: Image) -> Image:
         visited.add(parent.id)
         root = parent
     return root
+
+
+def get_image_execution_timing(session: Session, image_id: str) -> dict[str, Any] | None:
+    image = get_image(session, image_id)
+    if not image.job_item_id or not image.job_id or image.source not in ("comfyui", "engine", "mock"):
+        return None
+    try:
+        metadata = json.loads(image.metadata_json or "{}")
+    except ValueError:
+        return None
+    recorded_stage_item = metadata.get("stage_item_id")
+    match = JobStageItem.id == recorded_stage_item if recorded_stage_item else JobStageItem.output_image_id == image.id
+    row = session.execute(
+        select(JobStageItem, JobStage, Job.job_kind)
+        .join(JobStage, JobStage.id == JobStageItem.job_stage_id)
+        .join(Job, Job.id == JobStage.job_id)
+        .where(match, JobStageItem.job_item_id == image.job_item_id, JobStage.job_id == image.job_id,
+               JobStageItem.status == "COMPLETED")
+    ).first()
+    if row is None:
+        return None
+    item, stage, job_kind = row
+    if not item.started_at or not item.finished_at:
+        return None
+    try:
+        start = datetime.fromisoformat(item.started_at.replace("Z", "+00:00"))
+        finish = datetime.fromisoformat(item.finished_at.replace("Z", "+00:00"))
+        created = datetime.fromisoformat(image.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if not all(value.tzinfo for value in (start, finish, created)) or not start <= created <= finish:
+        return None
+    stage_count = session.scalar(select(func.count()).select_from(JobStage).where(JobStage.job_id == image.job_id))
+    kind = "generation" if job_kind == "generate" and stage_count == 1 and stage.stage_index == 0 else "stage"
+    return {"duration_ms": round((finish - start).total_seconds() * 1000), "kind": kind}
 
 
 def get_provenance(session: Session, image_id: str) -> dict[str, Any]:
@@ -667,6 +709,31 @@ def load_input_image_ref(session: Session, storage: StorageManager, image_id: st
     )
 
 
+def count_recent_finished_outputs(session: Session, start: str, end: str) -> int:
+    """Count stored outputs of the final stage of real generation jobs."""
+    later_stage = aliased(JobStage)
+    stage_id = case(
+        (func.json_valid(Image.metadata_json), func.json_extract(Image.metadata_json, "$.stage_id")),
+        else_=None,
+    )
+    return session.execute(
+        select(func.count(Image.id))
+        .join(Job, Job.id == Image.job_id)
+        .join(JobStage, and_(JobStage.id == stage_id, JobStage.job_id == Job.id))
+        .where(
+            Image.created_at > start,
+            Image.created_at <= end,
+            Image.source.in_(("comfyui", "engine")),
+            Image.job_item_id.is_not(None),
+            Job.job_kind == "generate",
+            ~select(later_stage.id).where(
+                later_stage.job_id == Job.id,
+                later_stage.stage_index > JobStage.stage_index,
+            ).exists(),
+        )
+    ).scalar_one()
+
+
 def _validate_filter_values(*, review_status: str | None, status: str | None) -> None:
     """图库列表 / 统计共用的过滤参数校验（两处口径必须完全一致）。"""
     if review_status is not None and review_status not in ("UNREVIEWED", "KEPT", "REJECTED"):
@@ -680,9 +747,36 @@ def _model_expr():
     return func.trim(func.json_extract(Job.workflow_snapshot_json, "$.modules[0].config.model"))
 
 
+def _normalized_job_source():
+    """Job.source 归一化（小写去空白）；筛选与下拉计数必须共用这一条规则。"""
+    return func.lower(func.trim(Job.source))
+
+
+def _job_source_condition(job_source: str):
+    """提交来源筛选条件（列表 / 统计 / ID / 任务分组共用，禁止各写一套口径）。
+
+    - ai：agent/doubao（AI 直接提交）；
+    - web / resume：精确匹配；
+    - none：无 Job（导入图）、Job 缺失、来源为空或不在已知集合。
+    """
+    normalized = _normalized_job_source()
+    if job_source == "ai":
+        return normalized.in_(_AI_JOB_SOURCES)
+    if job_source in ("web", "resume"):
+        return normalized == job_source
+    if job_source == "none":
+        return or_(
+            Job.id.is_(None),
+            normalized.is_(None),
+            normalized.notin_(_KNOWN_JOB_SOURCES),
+        )
+    raise ValidationError(f"非法提交来源: {job_source}", code="IMAGE_JOB_SOURCE_INVALID")
+
+
 def _apply_image_filters(
     query,
     *,
+    session=None,
     job_id: str | None = None,
     review_status: str | None = None,
     favorite: bool | None = None,
@@ -695,9 +789,16 @@ def _apply_image_filters(
     category: str | None = None,
     series: str | None = None,
     model: str | None = None,
+    job_source: str | None = None,
+    prompt_id: str | None = None,
+    prompt_version_id: str | None = None,
 ):
     """把图库过滤条件统一叠加到 select(Image) 查询上（list_images 与 image_stats 共用，
     保证列表与统计的过滤口径完全一致——禁止为统计另写一套不一致的过滤）。"""
+    if category == "anime" or series or model or job_source:
+        # 分类/系列/底模/提交来源都依赖 jobs 表：统一在此左连一次，
+        # 避免多个条件组合时对同一张表重复 outerjoin。
+        query = query.outerjoin(Job, Job.id == Image.job_id)
     if job_id is not None:
         query = query.where(Image.job_id == job_id)
     if review_status is not None:
@@ -711,8 +812,9 @@ def _apply_image_filters(
     if kind is not None:
         query = query.where(Image.kind == kind)
     if search:
-        # Phase 5：按导入文件名搜索（生成图没有文件名，自然不命中）
-        query = query.where(Image.imported_filename.like(f"%{search.strip()}%"))
+        # 与手机图库同口径：文件名 + 提示词库 + Job 提示词快照（统一实现见 image_search）。
+        from app.services.image_search import apply_image_search
+        query = apply_image_search(query, search, session=session)
     if date_from is not None:
         query = query.where(Image.created_at >= date_from)
     if date_to is not None:
@@ -720,7 +822,7 @@ def _apply_image_filters(
     if category == "anime":
         # 动漫分类：Studio anime_generate 产物 + V1 导入的 Anima 输出（文件名/来源路径含 anima）。
         # 旧 V1 导入图没有 Job.module_id，只能按导入元数据识别，不按 Prompt 正文猜测。
-        query = query.outerjoin(Job, Job.id == Image.job_id).where(
+        query = query.where(
             or_(
                 Job.module_id == "anime_generate",
                 and_(
@@ -737,22 +839,49 @@ def _apply_image_filters(
     elif category is not None and category != "":
         raise ValidationError(f"非法图库分类: {category}", code="IMAGE_CATEGORY_INVALID")
     if series:
-        # 0024：系列过滤——按 Job.series 精确匹配；空串视为"未归属系列"。
-        # 与 category=anime 的 outerjoin 共存安全（SQLAlchemy 会复用同一 join）。
+        # 0024：系列过滤——按 Job.series 精确匹配；__none__ 视为"未归属系列"。
+        # Job 左连已在函数开头统一完成（分类/系列/底模/提交来源共用一次 join）。
         if series == "__none__":
-            query = query.outerjoin(Job, Job.id == Image.job_id).where(Job.series.is_(None))
+            query = query.where(Job.series.is_(None))
         else:
-            query = query.outerjoin(Job, Job.id == Image.job_id).where(Job.series == series)
+            query = query.where(Job.series == series)
     if model:
         # 底模过滤：按任务快照 modules[0].config.model 精确匹配；__none__ = 未记录（含导入图）。
         expr = _model_expr()
         if model == "__none__":
-            query = query.outerjoin(Job, Job.id == Image.job_id).where(
-                or_(expr.is_(None), expr == "")
-            )
+            query = query.where(or_(expr.is_(None), expr == ""))
         else:
-            query = query.outerjoin(Job, Job.id == Image.job_id).where(expr == model.strip())
+            query = query.where(expr == model.strip())
+    if job_source:
+        # 提交来源过滤：ai/web/resume/none（AI 直接提交可观测与可筛选）。
+        query = query.where(_job_source_condition(job_source))
+    if prompt_id or prompt_version_id:
+        # 提示词归属筛选：与手机图库 / 提示词详情共用同一归属子查询，
+        # 只认任务快照显式 ID 与 V1 导入元数据，不按提示词正文猜测。
+        condition = _prompt_links_condition(prompt_id, prompt_version_id, session)
+        if condition is not None:
+            query = query.where(condition)
     return query
+
+
+def _prompt_links_condition(prompt_id: str | None, version_id: str | None, session: Session | None):
+    """构造 prompt_id / prompt_version_id 过滤条件（列表 / 统计 / ID / 任务分组共用）。"""
+    if prompt_id is None:
+        if version_id is not None:
+            raise ValidationError(
+                "prompt_version_id 必须与 prompt_id 一起使用",
+                code="IMAGE_PROMPT_FILTER_INVALID",
+            )
+        return None
+    if session is None:
+        raise ValidationError("提示词筛选需要数据库会话", code="IMAGE_PROMPT_FILTER_INVALID")
+    from app.services import prompt_image_service, prompt_service
+
+    prompt_service.get_prompt(session, prompt_id)
+    if version_id is not None:
+        prompt_service.get_version(session, prompt_id, version_id)
+    links = prompt_image_service.prompt_image_links(prompt_id=prompt_id, version_id=version_id)
+    return Image.id.in_(select(links.c.image_id))
 
 
 def _image_order_by(sort: str):
@@ -783,6 +912,9 @@ def list_images(
     category: str | None = None,
     series: str | None = None,
     model: str | None = None,
+    job_source: str | None = None,
+    prompt_id: str | None = None,
+    prompt_version_id: str | None = None,
     sort: str = "created_desc",
     limit: int = 100,
     offset: int = 0,
@@ -796,10 +928,24 @@ def list_images(
 
     query = _apply_image_filters(
         select(Image),
+        session=session,
         job_id=job_id, review_status=review_status, favorite=favorite, source=source,
         kind=kind, search=search, date_from=date_from, date_to=date_to, status=status,
-        category=category, series=series, model=model,
+        category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
+
+    if search and search.strip():
+        # 搜索是当前最重的列表条件：用窗口计数一次查询同时拿总数与当前页，
+        # 避免 count + 翻页各跑一遍 LIKE/JSON 归属。空页（offset 越界）再回退计数。
+        rows = session.execute(
+            query.add_columns(func.count().over().label("_total"))
+            .order_by(*order_by).limit(limit).offset(offset)
+        ).all()
+        if rows:
+            return [row[0] for row in rows], int(rows[0]._mapping["_total"])
+        total = session.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+        return [], int(total)
 
     total = session.execute(select(func.count()).select_from(query.subquery())).scalar_one()
 
@@ -831,6 +977,9 @@ def list_image_ids(
     category: str | None = None,
     series: str | None = None,
     model: str | None = None,
+    job_source: str | None = None,
+    prompt_id: str | None = None,
+    prompt_version_id: str | None = None,
     sort: str = "created_desc",
     limit: int = IMAGE_IDS_LIMIT,
 ) -> tuple[list[str], int]:
@@ -841,9 +990,11 @@ def list_image_ids(
     order_by = _image_order_by(sort)
     query = _apply_image_filters(
         select(Image.id),
+        session=session,
         job_id=job_id, review_status=review_status, favorite=favorite, source=source,
         kind=kind, search=search, date_from=date_from, date_to=date_to, status=status,
-        category=category, series=series, model=model,
+        category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
     total = session.execute(select(func.count()).select_from(query.subquery())).scalar_one()
     ids = list(session.execute(query.order_by(*order_by).limit(limit)).scalars())
@@ -865,6 +1016,9 @@ def image_stats(
     category: str | None = None,
     series: str | None = None,
     model: str | None = None,
+    job_source: str | None = None,
+    prompt_id: str | None = None,
+    prompt_version_id: str | None = None,
 ) -> dict[str, int]:
     """全局图库统计（Phase 0.12 Task5/ReviewMode）：与 list_images 完全相同的过滤口径。
 
@@ -889,9 +1043,11 @@ def image_stats(
     )
     agg = _apply_image_filters(
         agg,
+        session=session,
         job_id=job_id, review_status=review_status, favorite=favorite, source=source,
         kind=kind, search=search, date_from=date_from, date_to=date_to, status=status,
-        category=category, series=series, model=model,
+        category=category, series=series, model=model, job_source=job_source,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )
     row = session.execute(agg).one()
     return {
@@ -904,16 +1060,31 @@ def image_stats(
     }
 
 
-def job_series_map(session: Session, job_ids: list[str]) -> dict[str, dict[str, str | None]]:
-    """0024：批量取 Job 的 series / series_ref，供图库列表回填（一次 IN 查询，避免 N+1）。"""
+def job_meta_map(session: Session, job_ids: list[str]) -> dict[str, dict[str, str | None]]:
+    """图库列表批量回填 Job 元数据（系列 / 底模 / 提交来源），一次 IN 查询，避免 N+1。
+
+    底模走 SQLite JSON1 只取单个字段，避免把整份 workflow 快照读进 Python；
+    json_valid 守卫保证历史异常快照不会让整页列表报错。
+    """
     ids = [jid for jid in job_ids if jid]
     if not ids:
         return {}
+    model_expr = case(
+        (func.json_valid(Job.workflow_snapshot_json) == 1,
+         func.trim(func.json_extract(Job.workflow_snapshot_json, "$.modules[0].config.model"))),
+        else_=None,
+    )
     rows = session.execute(
-        select(Job.id, Job.series, Job.series_ref).where(Job.id.in_(ids))
+        select(Job.id, Job.series, Job.series_ref, Job.source, model_expr)
+        .where(Job.id.in_(ids))
     ).all()
     return {
-        row[0]: {"series": row[1], "series_ref": row[2]}
+        row[0]: {
+            "series": row[1],
+            "series_ref": row[2],
+            "job_source": row[3],
+            "model": row[4] if isinstance(row[4], str) and row[4].strip() else None,
+        }
         for row in rows
     }
 
@@ -949,6 +1120,31 @@ def list_models(session: Session) -> list[dict[str, object]]:
         .order_by(func.count(Image.id).desc(), label.asc())
     ).all()
     return [{"model": row.model, "count": int(row.count)} for row in rows]
+
+
+def job_source_options(session: Session) -> list[dict[str, object]]:
+    """列出提交来源分类及图片数（图库「提交」下拉）。
+
+    与筛选条件共用同一归一化规则（小写去空白）；导入图/无 Job 计入 none。
+    返回顺序固定 ai/web/resume/none，前端无需再次排序。
+    """
+    normalized = _normalized_job_source()
+    rows = session.execute(
+        select(normalized.label("source"), func.count(Image.id).label("count"))
+        .select_from(Image)
+        .outerjoin(Job, Job.id == Image.job_id)
+        .group_by(normalized)
+    ).all()
+    counts = {value: 0 for value in JOB_SOURCE_FILTER_VALUES}
+    for source, count in rows:
+        key = (source or "").strip().lower()
+        if key in _AI_JOB_SOURCES:
+            counts["ai"] += int(count)
+        elif key in ("web", "resume"):
+            counts[key] += int(count)
+        else:
+            counts["none"] += int(count)
+    return [{"value": value, "count": counts[value]} for value in JOB_SOURCE_FILTER_VALUES]
 
 
 def _monotonic_updated_at(previous: str | None) -> str:
@@ -1107,7 +1303,8 @@ def job_gallery_summary(session: Session, job_id: str) -> dict:
 
 def list_job_groups(
     session: Session, *, page: int = 1, page_size: int = 20, series: str | None = None,
-    model: str | None = None,
+    model: str | None = None, job_source: str | None = None, search: str | None = None,
+    prompt_id: str | None = None, prompt_version_id: str | None = None,
 ) -> tuple[list[dict], int]:
     """Phase 0.11.1 P1-2：按 Job 聚合图库统计并批量加载预览图。
 
@@ -1118,19 +1315,25 @@ def list_job_groups(
     当前页各 Job 的最新四张图按 created_at/id 倒序返回；预览只用一次 IN 查询，
     避免按 Job 逐条查询。返回 (groups, total_groups)。
     """
-    agg = (
-        select(
-            Image.job_id.label("job_id"),
-            func.count().label("total"),
-            func.coalesce(func.sum(case((Image.status == "NEW", 1), else_=0)), 0).label("unreviewed"),
-            func.coalesce(func.sum(case((Image.status == "REJECT", 1), else_=0)), 0).label("rejected"),
-            func.coalesce(func.sum(case((Image.status.in_(("KEEP", "ARCHIVED")), 1), else_=0)), 0).label("kept"),
-            func.coalesce(func.sum(case((Image.favorite.is_(True), 1), else_=0)), 0).label("favorites"),
-        )
-        .where(Image.job_id.isnot(None))
-        .group_by(Image.job_id)
-        .subquery()
-    )
+    agg_select = select(
+        Image.job_id.label("job_id"),
+        func.count().label("total"),
+        func.coalesce(func.sum(case((Image.status == "NEW", 1), else_=0)), 0).label("unreviewed"),
+        func.coalesce(func.sum(case((Image.status == "REJECT", 1), else_=0)), 0).label("rejected"),
+        func.coalesce(func.sum(case((Image.status.in_(("KEEP", "ARCHIVED")), 1), else_=0)), 0).label("kept"),
+        func.coalesce(func.sum(case((Image.favorite.is_(True), 1), else_=0)), 0).label("favorites"),
+    ).where(Image.job_id.isnot(None))
+    if search and search.strip():
+        # 分组计数与图库列表同一搜索口径：只有命中的图片才计入该 Job。
+        from app.services.image_search import apply_image_search
+        agg_select = apply_image_search(agg_select, search, session=session)
+    prompt_condition = None
+    if prompt_id or prompt_version_id:
+        # 提示词版本筛选下，分组只统计该版本产出的图片（与列表同口径）。
+        prompt_condition = _prompt_links_condition(prompt_id, prompt_version_id, session)
+        if prompt_condition is not None:
+            agg_select = agg_select.where(prompt_condition)
+    agg = agg_select.group_by(Image.job_id).subquery()
     query = (
         select(
             agg.c.job_id,
@@ -1160,6 +1363,9 @@ def list_job_groups(
             query = query.where(or_(label.is_(None), label == ""))
         else:
             query = query.where(label == model.strip())
+    if job_source:
+        # 任务分组视图与图库列表同一口径；none 在分组视图只可能匹配来源缺失/未知的 Job。
+        query = query.where(_job_source_condition(job_source))
     total = int(session.execute(select(func.count()).select_from(query.subquery())).scalar_one())
     rows = session.execute(
         query.order_by(Job.created_at.desc(), Job.id.desc())
@@ -1167,18 +1373,18 @@ def list_job_groups(
     ).all()
     preview_image_ids: dict[str, list[str]] = {row.job_id: [] for row in rows}
     if preview_image_ids:
-        ranked_previews = (
-            select(
-                Image.job_id.label("job_id"),
-                Image.id.label("image_id"),
-                func.row_number().over(
-                    partition_by=Image.job_id,
-                    order_by=(Image.created_at.desc(), Image.id.desc()),
-                ).label("preview_rank"),
-            )
-            .where(Image.job_id.in_(preview_image_ids))
-            .subquery()
-        )
+        preview_query = select(
+            Image.job_id.label("job_id"),
+            Image.id.label("image_id"),
+            func.row_number().over(
+                partition_by=Image.job_id,
+                order_by=(Image.created_at.desc(), Image.id.desc()),
+            ).label("preview_rank"),
+        ).where(Image.job_id.in_(preview_image_ids))
+        if prompt_condition is not None:
+            # 预览也只取该提示词版本产出的图片，避免分组封面混入其它版本。
+            preview_query = preview_query.where(prompt_condition)
+        ranked_previews = preview_query.subquery()
         preview_rows = session.execute(
             select(ranked_previews.c.job_id, ranked_previews.c.image_id)
             .where(ranked_previews.c.preview_rank <= 4)

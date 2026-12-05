@@ -111,6 +111,7 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
   const [switching, setSwitching] = useState(false)
   const batchSeqRef = useRef(0)
   const undoRef = useRef<UndoEntry[]>([])
+  const dialogRef = useRef<HTMLDivElement | null>(null)
 
   const loadedPageRef = useRef(0)
   const prefetchSeqRef = useRef(0)
@@ -210,6 +211,8 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
 
   const clamped = Math.min(Math.max(index, 0), Math.max(list.length - 1, 0))
   const current = list[clamped]
+  // 静态筛选集合（loader + 无会话）：没有「新图批次」概念，不能展示换批入口。
+  const collectionMode = Boolean(loader) && !sessionAdapter
 
   // 接近末尾时预取下一页（去重 append）
   const maybePrefetch = useCallback(() => {
@@ -427,6 +430,9 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
         event.preventDefault()
         goTo(clamped + 1)
       } else if (event.key === ' ' || event.code === 'Space') {
+        // 焦点在按钮/链接上时把 Space 留给原生激活，避免被放大快捷键吞掉。
+        const target = event.target instanceof HTMLElement ? event.target : null
+        if (target?.closest('button, a, [role="button"]')) return
         event.preventDefault()
         setZoomed((z) => !z)
       } else if (event.key === 'a' || event.key === 'A') {
@@ -453,6 +459,45 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
     }
   }, [])
 
+  // 全屏审核是模态层：Tab 必须在弹层内循环，关闭后把焦点还给触发按钮。
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    function onTab(event: KeyboardEvent): void {
+      if (event.key !== 'Tab') return
+      const root = dialogRef.current
+      if (!root) return
+      const focusables = Array.from(root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => !element.closest('[hidden]') && element.getAttribute('aria-hidden') !== 'true')
+      if (focusables.length === 0) {
+        event.preventDefault()
+        root.focus({ preventScroll: true })
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (!root.contains(active)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus({ preventScroll: true })
+      } else if (active === root) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus({ preventScroll: true })
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault()
+        last.focus({ preventScroll: true })
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('keydown', onTab)
+    return () => {
+      document.removeEventListener('keydown', onTab)
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [])
+
   // Phase 0.13：断点续看——浏览位置变化时上报 session（fire-and-forget）
   useEffect(() => {
     if (!sessionAdapter) return
@@ -463,6 +508,11 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
   // Phase 0.13 / v0.37：进入结束态时标记会话完成（仍有未审由后端不强完成）；
   // 完成后立即按该会话统计批次之外的新图，供“审新一批”入口使用。
   const isComplete = finished && !loadingMore
+  // 空态 / 列表首帧 / 结束态切换时把焦点放到弹层本身，读屏可立即宣布标题。
+  const hasCurrent = Boolean(current)
+  useEffect(() => {
+    dialogRef.current?.focus({ preventScroll: true })
+  }, [isComplete, hasCurrent])
   useEffect(() => {
     if (!isComplete || !sessionAdapter) return
     let cancelled = false
@@ -489,33 +539,54 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
     const noSession = !batchInfo
     const preparing = loadingMore && list.length === 0 && !error
     return (
-      <div className="rv-overlay" role="dialog" aria-modal="true" aria-label="审核模式">
+      <div
+        ref={dialogRef}
+        className="rv-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label="审核模式"
+        tabIndex={-1}
+      >
         <div className="rv-top">
           <span className="rv-progress">
-            {loadingMore ? '加载中…' : ended ? '批次已结束' : noSession ? '尚未开始审核' : '没有可审核的图片'}
+            {loadingMore ? '加载中…' : collectionMode ? '没有可审核的图片' : ended ? '批次已结束' : noSession ? '尚未开始审核' : '没有可审核的图片'}
           </span>
           <button type="button" onClick={onClose}>关闭</button>
         </div>
         {error && <p className="rv-error">{error}</p>}
         <div className="rv-done">
           <h2 className="rv-done__title">
-            {preparing ? '正在准备审核队列…' : error ? '审核队列加载失败' : ended ? '上一批审核已结束' : noSession ? '尚未开始本批审核' : '暂无待审核图片'}
+            {preparing
+              ? '正在准备审核队列…'
+              : error
+                ? '审核队列加载失败'
+                : collectionMode
+                  ? '当前筛选没有图片'
+                  : ended
+                    ? '上一批审核已结束'
+                    : noSession
+                      ? '尚未开始本批审核'
+                      : '暂无待审核图片'}
           </h2>
           <p className="rv-done__remaining muted">
             {preparing
-              ? '首次创建批次需要把新图排入队列，请稍候'
-              : noSession
-                ? '点击下方按钮创建本批审核队列（不影响已有审核结果）'
-                : newCount === null
-                  ? '正在检查新图…'
-                  : newCount > 0
-                    ? `批次之外还有 ${newCount} 张待审核图片`
-                    : '当前没有新的待审核图片'}
+              ? collectionMode
+                ? '正在按当前筛选加载审核队列，请稍候'
+                : '首次创建批次需要把新图排入队列，请稍候'
+              : collectionMode
+                ? '当前筛选下没有图片，返回图库调整筛选后再试'
+                : noSession
+                  ? '点击下方按钮创建本批审核队列（不影响已有审核结果）'
+                  : newCount === null
+                    ? '正在检查新图…'
+                    : newCount > 0
+                      ? `批次之外还有 ${newCount} 张待审核图片`
+                      : '当前没有新的待审核图片'}
           </p>
           <div className="rv-done__actions">
             {!preparing && (
               <>
-                {(noSession || (newCount !== null && newCount > 0)) && (
+                {!collectionMode && (noSession || (newCount !== null && newCount > 0)) && (
                   <button
                     type="button" className="rv-btn rv-btn--keep" disabled={switching}
                     onClick={() => void switchBatch('only_new')}
@@ -523,16 +594,25 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
                     {switching ? '切换中…' : newCount !== null && newCount > 0 ? `审新图（${newCount} 张）` : '开始审核新图'}
                   </button>
                 )}
+                {!collectionMode && (
+                  <button
+                    type="button" className="rv-btn rv-btn--secondary" disabled={switching}
+                    onClick={() => void switchBatch('all')}
+                  >
+                    审核全部未审核
+                  </button>
+                )}
+                {!collectionMode && (
+                  <button type="button" className="rv-btn" disabled={switching} onClick={() => void checkNewCount()}>
+                    检查新图
+                  </button>
+                )}
                 <button
-                  type="button" className="rv-btn rv-btn--secondary" disabled={switching}
-                  onClick={() => void switchBatch('all')}
+                  type="button" className={collectionMode ? 'rv-btn rv-btn--keep' : 'rv-btn'}
+                  onClick={onClose}
                 >
-                  审核全部未审核
+                  返回图库
                 </button>
-                <button type="button" className="rv-btn" disabled={switching} onClick={() => void checkNewCount()}>
-                  检查新图
-                </button>
-                <button type="button" className="rv-btn" onClick={onClose}>返回图库</button>
               </>
             )}
           </div>
@@ -544,7 +624,14 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
   // Phase 0.12：结束态——队列耗尽
   if (isComplete) {
     return (
-      <div className="rv-overlay rv-overlay--done" role="dialog" aria-modal="true" aria-label="审核完成">
+      <div
+        ref={dialogRef}
+        className="rv-overlay rv-overlay--done"
+        role="dialog"
+        aria-modal="true"
+        aria-label="审核完成"
+        tabIndex={-1}
+      >
         <div className="rv-top">
           <span className="rv-progress">本次审核完成{title ? ` · ${title}` : ''}</span>
           <button type="button" onClick={onClose}>返回图库</button>
@@ -555,11 +642,13 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
             保留 <strong>{sessionKept}</strong> · 淘汰 <strong>{sessionRejected}</strong> · 收藏 <strong>{sessionFavorited}</strong>
           </p>
           {serverStats && (
-            <p className="rv-done__remaining muted">剩余待审（全局）{serverStats.new} 张</p>
+            <p className="rv-done__remaining muted">
+              剩余待审（{collectionMode ? '当前筛选' : '全局'}）{serverStats.new} 张
+            </p>
           )}
           <div className="rv-done__actions">
             <button type="button" className="rv-btn rv-btn--keep" onClick={onClose}>返回图库</button>
-            {loader && (
+            {sessionAdapter && (
               <>
                 <button
                   type="button" className="rv-btn rv-btn--secondary" disabled={switching}
@@ -592,7 +681,14 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
   const imgSrc = zoomed ? imageContentUrl(current.id) : imagePreviewUrl(current.id)
 
   return (
-    <div className="rv-overlay" role="dialog" aria-modal="true" aria-label="审核模式">
+    <div
+      ref={dialogRef}
+      className="rv-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="审核模式"
+      tabIndex={-1}
+    >
       <div className="rv-top">
         <span className="rv-progress" aria-live="polite">
           {clamped + 1} / {denom}{title ? ` · ${title}` : ''}
@@ -600,7 +696,7 @@ export function ReviewMode({ images, loader, total, statsParams, sessionAdapter,
         </span>
         <span className="rv-stats muted">
           {serverStats
-            ? `剩余待审 ${serverStats.new} · 全局 保留 ${serverStats.keep} · 淘汰 ${serverStats.reject} · 收藏 ${serverStats.favorites}`
+            ? `剩余待审 ${serverStats.new} · ${collectionMode ? '当前筛选' : '全局'} 保留 ${serverStats.keep} · 淘汰 ${serverStats.reject} · 收藏 ${serverStats.favorites}`
             : `本次 保留 ${sessionKept} · 淘汰 ${sessionRejected} · 收藏 ${sessionFavorited}`}
         </span>
         {sessionAdapter && (

@@ -31,7 +31,7 @@ import './ImageLightbox.css'
  */
 
 export interface ImageLightboxProps {
-  images: Array<Pick<ImageDTO, 'id' | 'width' | 'height' | 'kind'>>
+  images: Array<Pick<ImageDTO, 'id'> & Partial<Pick<ImageDTO, 'width' | 'height' | 'kind'>>>
   index: number
   onClose: () => void
   onNavigate: (index: number) => void
@@ -43,6 +43,8 @@ export interface ImageLightboxProps {
   onLoadMore?: () => void
   /** 后台正在加载下一页（展示加载态） */
   loadingMore?: boolean
+  renderActions?: (imageLoading: boolean) => ReactNode
+  allowClose?: boolean
 }
 
 const MIN_SCALE = 0.25
@@ -54,7 +56,7 @@ const clampScale = (value: number): number =>
 
 const ZERO_OFFSET = { x: 0, y: 0 }
 
-export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePanel, hasMore = false, onLoadMore, loadingMore = false }: ImageLightboxProps) {
+export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePanel, hasMore = false, onLoadMore, loadingMore = false, renderActions, allowClose = true }: ImageLightboxProps) {
   // null = 适应窗口（contain）；数字 = 实际缩放倍率
   const [scale, setScale] = useState<number | null>(null)
   const [offset, setOffset] = useState<{ x: number; y: number }>(ZERO_OFFSET)
@@ -68,6 +70,9 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
   })
   const overlayRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+  const touchRef = useRef<{ x: number; y: number; span: number } | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   // wheel 监听只在挂载时绑定一次（native non-passive），通过 ref 读取最新 scale/offset。
   const scaleRef = useRef<number | null>(null)
@@ -88,11 +93,11 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
     const renderedH = img.getBoundingClientRect().height
     if (!sw || !sh || !renderedW || !renderedH) return { x: ox, y: oy }
     // 布局（未缩放）图片尺寸 = 当前渲染尺寸 / 倍率
-    const iw = renderedW / s
-    const ih = renderedH / s
+    const iw = img.offsetWidth || renderedW / s
+    const ih = img.offsetHeight || renderedH / s
     // 图片比 stage 大时，最多拖到「图片边缘刚好碰到 stage 边缘」
-    const maxX = Math.max(0, (sw - iw * s) / 2)
-    const maxY = Math.max(0, (sh - ih * s) / 2)
+    const maxX = Math.abs(sw - iw * s) / 2
+    const maxY = Math.abs(sh - ih * s) / 2
     return {
       x: Math.min(maxX, Math.max(-maxX, ox)),
       y: Math.min(maxY, Math.max(-maxY, oy)),
@@ -125,10 +130,50 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
 
   const clampedIndex = Math.min(Math.max(index, 0), images.length - 1)
 
+  const current = images[clampedIndex]
+  const currentId = current?.id
+  const showOriginal = scale !== null && scale >= 1
+  const targetSrc = currentId ? (showOriginal ? imageContentUrl(currentId) : imagePreviewUrl(currentId)) : ''
+  const [shown, setShown] = useState({ src: targetSrc, id: currentId })
+  const imageLoading = shown.id !== currentId
+
+  useEffect(() => {
+    const el = overlayRef.current
+    const sync = () => setFullscreen(document.fullscreenElement === el)
+    document.addEventListener('fullscreenchange', sync)
+    return () => {
+      document.removeEventListener('fullscreenchange', sync)
+      if (el && document.fullscreenElement === el) void document.exitFullscreen?.().catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!targetSrc || targetSrc === shown.src) return
+    if (shown.src !== loadedSrc || !imgRef.current?.naturalWidth) {
+      setShown({ src: targetSrc, id: currentId })
+      return
+    }
+    // Keep the decoded frame in place until the next resource is ready.
+    let active = true
+    const pending = new Image()
+    pending.onload = () => { if (active) setShown({ src: targetSrc, id: currentId }) }
+    pending.onerror = () => {
+      if (active && shown.id !== currentId) setShown({ src: targetSrc, id: currentId })
+    }
+    pending.src = targetSrc
+    return () => { active = false }
+  }, [targetSrc, currentId, shown, loadedSrc])
+
+  function toggleFullscreen(): void {
+    const el = overlayRef.current
+    if (el && document.fullscreenElement === el) void document.exitFullscreen?.().catch(() => {})
+    else if (el && document.fullscreenEnabled) void el.requestFullscreen?.().catch(() => {})
+  }
+
   // 切换图片后缩放 / 平移复位
   useEffect(() => {
     applyScale(null, ZERO_OFFSET)
-  }, [clampedIndex, applyScale])
+  }, [currentId, applyScale])
 
   const zoomBy = useCallback((factor: number) => {
     const current = scaleRef.current ?? 1
@@ -140,7 +185,7 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        if (allowClose) onClose()
       } else if (event.key === 'ArrowLeft') {
         if (clampedIndex > 0) {
           event.preventDefault()
@@ -164,7 +209,7 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [clampedIndex, images.length, onClose, onNavigate, zoomBy, hasMore, onLoadMore])
+  }, [clampedIndex, images.length, onClose, onNavigate, zoomBy, hasMore, onLoadMore, allowClose])
 
   // Task 9：.lb-stage wheel 用 native non-passive 监听接管滚动链。
   // React 的 onWheel 是 passive 委托，无法 preventDefault；这里直接挂 DOM listener。
@@ -232,11 +277,33 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
     window.addEventListener('mouseup', onUp)
   }
 
-  if (images.length === 0) return null
-  const current = images[clampedIndex]
-  // 渐进加载：默认 preview（快速切图）；放大到 100% / 倍率≥1 才切换 original。其余图不请求。
-  const showOriginal = scale !== null && scale >= 1
-  const src = showOriginal ? imageContentUrl(current.id) : imagePreviewUrl(current.id)
+  function handleTouch(event: React.TouchEvent): void {
+    const first = event.touches[0]
+    if (!first) {
+      touchRef.current = null
+      return
+    }
+    const second = event.touches[1]
+    const point = {
+      x: second ? (first.clientX + second.clientX) / 2 : first.clientX,
+      y: second ? (first.clientY + second.clientY) / 2 : first.clientY,
+      span: second ? Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY) : 0,
+    }
+    const previous = touchRef.current
+    touchRef.current = point
+    if (event.type !== 'touchmove' || !previous) return
+    const currentScale = scaleRef.current
+    if (point.span && previous.span) {
+      const next = clampScale((currentScale ?? 1) * point.span / previous.span)
+      applyScale(next, clampOffset(offsetRef.current.x, offsetRef.current.y, next))
+    } else if (!point.span && !previous.span && currentScale !== null) {
+      const next = clampOffset(offsetRef.current.x + point.x - previous.x,
+        offsetRef.current.y + point.y - previous.y, currentScale)
+      applyScale(currentScale, next)
+    }
+  }
+
+  if (!current) return null
   const atEnd = clampedIndex >= images.length - 1
   const nextLabel = atEnd && hasMore ? (loadingMore ? '加载中…' : '加载更多') : '下一张'
   const handleNext = (): void => {
@@ -258,15 +325,20 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
         <div
           ref={stageRef}
           className={`lb-stage${scale === null ? '' : ' lb-stage--zoomed'}`}
+          onTouchStart={handleTouch}
+          onTouchMove={handleTouch}
+          onTouchEnd={handleTouch}
+          onTouchCancel={() => { touchRef.current = null }}
           onMouseDown={(event) => {
             // 点击遮罩空白处（点在 stage 本身而非图片）关闭
-            if (event.target === event.currentTarget) onClose()
+            if (allowClose && event.target === event.currentTarget) onClose()
           }}
         >
           <img
             ref={imgRef}
             className="lb-img"
-            src={src}
+            src={shown.src}
+            onLoad={() => setLoadedSrc(shown.src)}
             alt=""
             draggable={false}
             style={scale === null ? undefined : { transform }}
@@ -277,6 +349,7 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
 
         {/* Task 10：底部浮动 Icon Dock（UI3 ActionDock + IconButton + SVG icon） */}
         <div className="lb-dock">
+          {renderActions && <div className="lb-extra-actions">{renderActions(imageLoading)}</div>}
           <ActionDock label="图片操作">
             <span className="lb-count" aria-live="polite">
               {clampedIndex + 1} / {images.length}
@@ -299,6 +372,10 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
               active={scale !== null && Math.abs(scale - 1) < 1e-6}
               onClick={zoomTo100}
             />
+            <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" aria-label="缩小" onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
+            <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" aria-label="放大" onClick={() => zoomBy(ZOOM_STEP)}>+</button>
+            {document.fullscreenEnabled && <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm lb-fullscreen"
+              onClick={toggleFullscreen}>{fullscreen ? '退出全屏' : '全屏'}</button>}
             {renderSidePanel && (
               <IconButton
                 icon={<IconInfo size={16} />}
@@ -313,7 +390,7 @@ export function ImageLightbox({ images, index, onClose, onNavigate, renderSidePa
               disabled={atEnd && !(hasMore && onLoadMore)}
               onClick={handleNext}
             />
-            <IconButton icon={<IconClose size={16} />} label="关闭" tone="danger" onClick={onClose} />
+            <IconButton icon={<IconClose size={16} />} label="关闭" tone="danger" disabled={!allowClose} onClick={onClose} />
           </ActionDock>
         </div>
       </div>

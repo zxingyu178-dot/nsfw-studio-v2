@@ -3,7 +3,7 @@
 // 任何事件（含 SSE 重连）都回源 GET /jobs、/queue、/engine/status。
 import { useSyncExternalStore } from 'react'
 import { ApiRequestError, jobApi, subscribeJobEvents } from '../api/client'
-import type { EngineStatusDTO, JobDTO, JobEventDTO, QueueDTO, WorkbenchSnapshot } from '../types/workbench'
+import type { EngineStatusDTO, JobDTO, JobEventDTO, QueueDTO, ResumeInterruptedResult, WorkbenchSnapshot } from '../types/workbench'
 
 /**
  * v0.15 Task 8：实时采样进度（瞬态，不入持久 JobDTO）。
@@ -30,6 +30,7 @@ export interface LiveProgress {
 export interface JobStoreState {
   engine: EngineStatusDTO | null
   engineLoaded: boolean
+  snapshotFailed?: boolean
   queue: QueueDTO | null
   /** 本页提交/关注的 Job（含 items，用于中栏进度与缩略图） */
   trackedJob: JobDTO | null
@@ -92,6 +93,21 @@ export function activeJob(store: JobStoreState): JobDTO | null {
 
 const ITEM_TERMINAL_EVENTS = new Set(['ITEM_COMPLETED', 'ITEM_FAILED', 'ITEM_CANCELLED'])
 const JOB_TERMINAL_EVENTS = new Set(['JOB_COMPLETED', 'JOB_FAILED', 'JOB_CANCELLED'])
+
+const jobOutputListeners = new Set<() => void>()
+
+export function subscribeJobOutput(listener: () => void): () => void {
+  jobOutputListeners.add(listener)
+  return () => jobOutputListeners.delete(listener)
+}
+
+const jobTerminalListeners = new Set<() => void>()
+
+export function subscribeJobTerminal(listener: () => void): () => void {
+  jobTerminalListeners.add(listener)
+  return () => jobTerminalListeners.delete(listener)
+}
+
 
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
@@ -167,6 +183,10 @@ export function handleJobEvent(event: JobEventDTO): void {
   }
   if (JOB_TERMINAL_EVENTS.has(event.type)) {
     clearLiveProgressForJob(event.job_id)
+    jobTerminalListeners.forEach(listener => listener())
+  }
+  if (event.type === 'STAGE_ITEM_COMPLETED' || event.type === 'ITEM_COMPLETED') {
+    jobOutputListeners.forEach(listener => listener())
   }
   // 关键 lifecycle 事件才回源（progress 事件已在上面直接 return）
   scheduleJobRefresh()
@@ -221,7 +241,7 @@ export async function refreshJobs(): Promise<void> {
       // running 仍是完整快照，可直接替换。
       tracked = queue.running?.id === trackedId ? queue.running : await jobApi.get(trackedId)
     }
-    setState({ queue, engine, engineLoaded: true, trackedJob: tracked })
+    setState({ queue, engine, engineLoaded: true, snapshotFailed: false, trackedJob: tracked })
     // 瞬态进度收敛：持久 DTO 已终态的 item 不再保留 live（queued/paused 摘要不含逐项状态）
     pruneLiveProgress([queue.running, tracked].filter(
       (j): j is JobDTO => j !== null && j !== undefined,
@@ -230,6 +250,7 @@ export async function refreshJobs(): Promise<void> {
     setState({
       lastError: error instanceof ApiRequestError ? error.message : '无法获取任务状态',
       engineLoaded: true,
+      snapshotFailed: true,
     })
   } finally {
     refreshing = false
@@ -374,17 +395,12 @@ export async function clearStaleJobs(): Promise<number> {
   }
 }
 
-/** 恢复被中断任务（JOB_ORPHANED / Worker 异常收敛后由用户显式触发）。返回恢复数量。 */
-export async function resumeInterruptedJobs(): Promise<number> {
+/** 恢复被中断任务；由操作入口展示完整结果或请求错误。 */
+export async function resumeInterruptedJobs(): Promise<ResumeInterruptedResult> {
   setState({ lastError: null })
-  try {
-    const result = await jobApi.resumeInterrupted()
-    await refreshJobs()
-    return result.requeued_count + result.resumed_count
-  } catch (error) {
-    setState({ lastError: error instanceof ApiRequestError ? error.message : '恢复中断任务失败' })
-    return 0
-  }
+  const result = await jobApi.resumeInterrupted()
+  await refreshJobs()
+  return result
 }
 
 // ===== App 生命周期（SSE + 兜底轮询） =====
@@ -392,6 +408,10 @@ export async function resumeInterruptedJobs(): Promise<number> {
 let started = false
 let pollTimer: number | null = null
 let unsubscribeSse: (() => void) | null = null
+
+function refreshWhenVisible(): void {
+  if (document.visibilityState === 'visible') void refreshJobs()
+}
 
 /** 由 MainLayout 调用一次；SSE 断线时兜底轮询仍保证状态最终一致。 */
 export function startJobStore(): void {
@@ -402,12 +422,15 @@ export function startJobStore(): void {
     (event) => handleJobEvent(event),
     (connection) => setState({ sseConnected: connection === 'open' }),
   )
+  document.addEventListener('visibilitychange', refreshWhenVisible)
   pollTimer = window.setInterval(() => {
+    if (document.visibilityState === 'hidden' && state.sseConnected) return
     void refreshJobs()
   }, 10000)
 }
 
 export function stopJobStore(): void {
+  document.removeEventListener('visibilitychange', refreshWhenVisible)
   if (pollTimer !== null) window.clearInterval(pollTimer)
   pollTimer = null
   unsubscribeSse?.()
@@ -430,11 +453,7 @@ export function liveProgressForStageItem(
 export function __resetJobStoreForTest(): void {
   if (refreshTimer !== null) window.clearTimeout(refreshTimer)
   refreshTimer = null
-  if (pollTimer !== null) window.clearInterval(pollTimer)
-  pollTimer = null
-  unsubscribeSse?.()
-  unsubscribeSse = null
-  started = false
+  stopJobStore()
   refreshing = false
   state = {
     engine: null,

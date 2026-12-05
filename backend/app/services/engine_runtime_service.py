@@ -497,8 +497,8 @@ class EngineRuntimeService:
 #       与生图引擎按钮无关）。
 
 #: ControlHub CLI 解释器 / data_root 机器默认（任务书冻结；仅代码常量，公共 config.yaml 不含）
-DEFAULT_CONTROLHUB_PYTHON = r"D:\control-hub\.venv\Scripts\python.exe"
-DEFAULT_CONTROLHUB_DATA_ROOT = r"C:\Users\30566\AppData\Local\AIHomeControlHub\data"
+DEFAULT_CONTROLHUB_PYTHON = "<default_controlhub_python>"
+DEFAULT_CONTROLHUB_DATA_ROOT = "<default_controlhub_data_root>"
 
 
 class ControlHubEngineRuntime:

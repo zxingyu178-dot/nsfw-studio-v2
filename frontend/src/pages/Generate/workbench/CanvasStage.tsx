@@ -24,6 +24,7 @@ import {
 import { ImageMutationQueue, type ImageMutation } from './imageMutationQueue'
 import { ProgressHUD } from './ProgressHUD'
 import { fetchResumeFamilyJobIds } from './resumeFamily'
+import { JobPromptSource } from '../components/JobPromptSource'
 
 async function fetchAllJobImages(jobIds: string[]): Promise<ImageDTO[]> {
   const PAGE_SIZE = 100
@@ -207,6 +208,8 @@ export function CanvasStage({ job: currentJob }: { job?: JobDTO } = {}) {
             <Link className="wb-gallery-link" to={`/gallery?job=${job.id}`}>去图库</Link>
             <span className="muted">{shortJobId(job.id)}</span>
             {model && <span className="muted wb4-stage__model" title={model}>{model}</span>}
+            {/* 队列 running 摘要带回提示词来源时显示可跳转版本；历史任务字段缺省则不占位。 */}
+            <JobPromptSource job={job} className="wb4-stage__prompt" />
             {job.source === 'agent' && <Badge tone="info">AI 提交</Badge>}
             <StatusBadge status={job.status} />
           </>

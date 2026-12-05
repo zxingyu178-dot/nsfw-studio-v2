@@ -1,9 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { PromptImagesDrawer } from './PromptImagesDrawer'
 import { PromptTab } from './PromptTab'
-import type { PromptDTO, PromptImageDTO } from '../../types/workbench'
+import { handleJobEvent, refreshJobs } from '../../stores/jobStore'
+import type { JobDTO, PromptDTO, PromptImageDTO } from '../../types/workbench'
 
 vi.mock('../../api/client', () => ({
   ApiRequestError: class extends Error {},
@@ -24,6 +25,7 @@ vi.mock('../../api/client', () => ({
     setStatus: vi.fn(),
   },
   imageApi: { list: vi.fn(), get: vi.fn() },
+  jobApi: { queue: vi.fn(), engineStatus: vi.fn() },
 }))
 
 function makeImage(id: string): PromptImageDTO {
@@ -148,23 +150,67 @@ describe('Prompt 全部关联图片抽屉（v0.37 P1-A）', () => {
     })
   })
 
-  it('关闭重开同一筛选复用已加载分页，不重新拉取', async () => {
+  it('重开时复核首页，保留已加载的第二页', async () => {
     const { promptApi } = await import('../../api/client')
     await mockImages(50)
     const first = render(<PromptImagesDrawer promptId="prm_cache" promptName="测试 Prompt" onClose={vi.fn()} />)
     await screen.findByText('已加载 40 / 共 50 张')
-    expect(promptApi.listImages).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+    await screen.findByText('已加载 50 / 共 50 张')
     first.unmount()
 
     render(<PromptImagesDrawer promptId="prm_cache" promptName="测试 Prompt" onClose={vi.fn()} />)
-    await screen.findByText('已加载 40 / 共 50 张')
-    expect(promptApi.listImages).toHaveBeenCalledTimes(1)
+    await screen.findByText('已加载 50 / 共 50 张')
+    expect(vi.mocked(promptApi.listImages).mock.calls.map(([, params]) => params?.offset)).toEqual([0, 40, 0])
   })
 })
 
 describe('Prompt 卡片内联全部生成图（v0.37.5）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each(['重新打开', '断线期间停留至任务完成', '短任务终态事件'])('同批末张入库后，%s能看到并打开最后一张', async (mode) => {
+    const { promptApi } = await import('../../api/client')
+    const { jobApi } = await import('../../api/client')
+    const id = 'prm_batch_' + mode
+    const first = [makeImage('batch_2'), makeImage('batch_1')]
+    const last = makeImage('batch_3')
+    let available = first
+    vi.mocked(promptApi.list).mockResolvedValue({
+      items: [makePrompt({ id, images: first, images_total: 2 })], total: 1, limit: 50, offset: 0,
+    })
+    vi.mocked(promptApi.listImages).mockImplementation(async (requestedId, params = {}) => {
+      expect(requestedId).toBe(id)
+      const { limit = 40, offset = 0 } = params
+      return { items: available.slice(offset, offset + limit), total: available.length, limit, offset }
+    })
+    const queue = { worker: { running: true }, running: { id: 'job_1', status: 'RUNNING', items: [], stages: [] } as unknown as JobDTO, queued: [], paused: [] }
+    vi.mocked(jobApi.queue).mockResolvedValue(mode === '短任务终态事件' ? { ...queue, running: null } : queue)
+    await refreshJobs()
+    render(<MemoryRouter><PromptTab /></MemoryRouter>)
+    const open = () => fireEvent.click(screen.getByRole('button', { name: '按类型/状态筛选' }))
+    await screen.findByRole('button', { name: '按类型/状态筛选' })
+    open()
+    await screen.findByText('已加载 2 / 共 2 张')
+    if (mode === '重新打开') fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    vi.mocked(jobApi.queue).mockResolvedValue({ ...queue, running: null })
+    if (mode === '短任务终态事件') {
+      act(() => handleJobEvent({ type: 'ITEM_PROGRESS', job_id: 'job_1', item_id: 'item_3', time: '' }))
+      expect(promptApi.listImages).toHaveBeenCalledTimes(1)
+      act(() => handleJobEvent({ type: 'JOB_COMPLETED', job_id: 'job_1', time: '' }))
+      // 终态广播可能早于提交；模拟数据库在事件后才可读到最后一张。
+      available = [last, ...first]
+    } else {
+      available = [last, ...first]
+      await act(() => refreshJobs())
+    }
+    if (mode === '重新打开') open()
+    await screen.findByText('已加载 3 / 共 3 张')
+    const thumbs = Array.from(document.querySelectorAll<HTMLImageElement>('.pp-imgdrawer__thumb img'))
+    expect(thumbs.map(img => img.getAttribute('src'))).toEqual(available.map(img => img.thumbnail_url))
+    fireEvent.click(thumbs[0]!)
+    expect(document.querySelector('.pp-imgdrawer__preview img')).toHaveAttribute('src', last.preview_url)
   })
 
   it('100 张图先预览 3 张，点「展开全部」后全部铺开并可收起', async () => {

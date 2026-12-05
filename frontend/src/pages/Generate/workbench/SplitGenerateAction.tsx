@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { IconStart } from '../../../components/ui/ui3'
-import { isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
+import { restoredWorkflowBlockReason, isImageCapablePrimary, snapshotFromState, useWorkbench } from '../../../stores/workbenchStore'
 import { submitGeneration, useJobStore } from '../../../stores/jobStore'
 import { shortJobId } from '../../../types/workbench'
 
@@ -22,8 +22,11 @@ export function SplitGenerateAction({ imageGenAvailable }: { imageGenAvailable: 
   const engineOffline = store.engineLoaded && store.engine !== null && !store.engine.online
   const imageGateBlocked = state.mode === 'image' && (imageGenAvailable !== true || !primaryImageCapable)
 
+  const historyGate = restoredWorkflowBlockReason(state)
   const gateReason = store.submitting
     ? undefined
+    : historyGate
+      ? historyGate
     : engineOffline
       ? 'Engine 离线，无法提交'
       : !hasPrompt

@@ -328,6 +328,10 @@
 }
 .wb-job__head { display: flex; align-items: center; justify-content: space-between; }
 .wb-job__title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); }
+/* 当前任务的提示词库来源：与队列行同一视觉口径，无来源时不渲染。 */
+.wb-job__prompt { font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
+a.wb-job__prompt { color: var(--accent); text-decoration: none; display: block; }
+a.wb-job__prompt:hover { text-decoration: underline; }
 .wb-job__meta { margin: 0; font-size: var(--text-xs); color: var(--text-secondary); }
 .wb-job__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
@@ -361,6 +365,9 @@
 .wb-queue-item__body { min-width: 0; flex: 1; }
 .wb-queue-item__title { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .wb-queue-item__meta { font-size: var(--text-xs); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
+.wb-queue-item__prompt { font-size: var(--text-xs); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-tertiary); }
+a.wb-queue-item__prompt { color: var(--accent); text-decoration: none; }
+a.wb-queue-item__prompt:hover { text-decoration: underline; }
 .wb-queue-item__handle { cursor: grab; color: var(--text-tertiary); }
 .wb-queue-item__actions { display: flex; flex-shrink: 0; gap: 2px; align-items: center; }
 
@@ -725,6 +732,13 @@
 }
 .wb4-stage .ds-empty__icon { color: var(--canvas-stage-fg-muted); }
 .wb4-stage__model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Canvas 顶栏提示词来源：紧凑单行，精确版本时链接到图库。 */
+.wb4-stage__prompt {
+  min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: var(--text-xs); color: var(--accent);
+}
+a.wb4-stage__prompt { text-decoration: none; }
+a.wb4-stage__prompt:hover { text-decoration: underline; }
 .wb4-stage__topbar {
   flex-shrink: 0;
   display: flex;

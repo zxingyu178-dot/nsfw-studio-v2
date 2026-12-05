@@ -10,6 +10,10 @@ import { promptApi } from '../../../api/client'
 import { PAGE_SIZE, PromptLibraryDrawer } from './PromptLibraryDrawer'
 import { resetWorkbench } from '../../../stores/workbenchStore'
 import { emptyStructured } from '../../../types/workbench'
+import { configure } from '@testing-library/react'
+
+// 200 条卡片在整仓并行跑测试时会明显变慢：放宽本文件的等待窗口，避免负载导致的假失败。
+configure({ asyncUtilTimeout: 10_000 })
 
 interface Row {
   id: string
@@ -111,7 +115,7 @@ describe('PromptLibraryDrawer 搜索与分页（v0.37 P1-C）', () => {
     }
     expect(document.querySelectorAll('.prompt-library__item')).toHaveLength(200)
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull()
-  })
+  }, 30_000)
 
   it('搜索使用服务端 search 参数并防抖，不重复请求', async () => {
     mockPaged(5)

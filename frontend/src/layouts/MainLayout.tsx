@@ -11,7 +11,7 @@ export function MainLayout() {
   }, [])
 
   const { pathname } = useLocation()
-  const isWorkspace = pathname.startsWith('/generate')
+  const isWorkspace = pathname.startsWith('/generate') || pathname === '/gallery' || pathname === '/'
 
   return (
     <div className="app-shell">

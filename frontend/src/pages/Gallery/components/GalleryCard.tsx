@@ -4,6 +4,8 @@ import {
   IMAGE_STATUS_LABEL,
   imageContentUrl,
   imageThumbUrl,
+  jobSourceDisplayLabel,
+  modelLabel,
   normalizeImageStatus,
   shortJobId,
   type ImageDTO,
@@ -48,14 +50,44 @@ export function GalleryCard({
   const status = normalizeImageStatus(image)
   const imported = !image.job_id
   const jobLabel = image.job_id ? shortJobId(image.job_id) : '外部导入'
+  // 底模与提交来源由列表接口按 Job 回填：悬停即可区分多模型与 AI 直提。
+  const model = modelLabel(image.model)
+  const sourceLabel = jobSourceDisplayLabel(image.job_source)
+  const aiSubmitted = ['agent', 'doubao'].includes((image.job_source ?? '').trim().toLowerCase())
+  const cardLabel = `${IMAGE_KIND_LABEL[image.kind] ?? image.kind} · ${jobLabel}${model ? ` · 底模 ${model}` : ''}${sourceLabel ? ` · ${sourceLabel}` : ''} · ${IMAGE_STATUS_LABEL[status]}`
   return (
     <div
       data-image-id={image.id}
       className={`gal-card gal-card--layout-${layout}${selected ? ' gal-card--selected' : ''}`}
       onClick={() => onCardClick(image)}
       onDoubleClick={() => onCardDoubleClick(image)}
-      title={`${IMAGE_KIND_LABEL[image.kind] ?? image.kind} · ${jobLabel} · ${IMAGE_STATUS_LABEL[status]}`}
+      title={cardLabel}
     >
+      {/* 卡片主操作使用真实 button（禁用 div[role=button]）；收藏/下载位于其上层。 */}
+      <button
+        type="button"
+        className="gal-card__hit"
+        aria-label={`${cardLabel}；按 Enter 打开${selectMode ? '选择' : '详情'}`}
+        onClick={(event) => {
+          event.stopPropagation()
+          onCardClick(image)
+        }}
+        onDoubleClick={(event) => {
+          event.stopPropagation()
+          onCardDoubleClick(image)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onCardClick(image)
+          }
+        }}
+      />
+      {!selectMode && <button type="button" className="gal-card__preview gal-card__action"
+        aria-label="查看大图" title="查看大图" onClick={event => {
+          event.stopPropagation()
+          onCardDoubleClick(image)
+        }}>⛶</button>}
       <GalleryThumb image={image} fixedBox={layout === 'grid'} />
       <span className="gal-card__ratio">{ratioLabel(image.width, image.height)}</span>
       {/* 0024：系列定位标签（如「D05 · p420」），看出这张图属于哪一天哪一段 */}
@@ -76,6 +108,8 @@ export function GalleryCard({
         <span className="gal-card__overlay-meta">
           {image.width}×{image.height} · {IMAGE_STATUS_LABEL[status]}
           {imported && <span className="gal-card__overlay-import">导入</span>}
+          {aiSubmitted && <span className="gal-card__overlay-ai">AI</span>}
+          {model && <span className="gal-card__overlay-model"> · 底模 {model}</span>}
         </span>
         <span className="gal-card__overlay-actions">
           <button

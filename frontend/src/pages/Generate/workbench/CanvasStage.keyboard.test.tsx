@@ -119,4 +119,31 @@ describe('CanvasStage 键盘切换', () => {
     expect(await screen.findByText('NoobAI-XL-v1.1')).toBeInTheDocument()
     expect(screen.getByText('AI 提交')).toBeInTheDocument()
   })
+
+  it('顶栏带回提示词版本时显示可跳转溯源，缺失时不占位', async () => {
+    mockUseJobStore.mockReturnValue({
+      trackedJob: {
+        ...completedJob(),
+        source: 'agent',
+        prompt_name: 'sunflower field',
+        prompt_version_no: 2,
+        prompt_id: 'prm_1',
+        prompt_version_id: 'prmv_2',
+      },
+      queue: { running: null, queued: [], paused: [] },
+      liveProgressByStageItem: {},
+    })
+    renderStage()
+    const link = await screen.findByRole('link', { name: '提示词 sunflower field · 第 2 版' })
+    expect(link).toHaveAttribute('href', '/gallery?prompt=prm_1&prompt_version=prmv_2')
+
+    mockUseJobStore.mockReturnValue({
+      trackedJob: completedJob(),
+      queue: { running: null, queued: [], paused: [] },
+      liveProgressByStageItem: {},
+    })
+    const { container } = renderStage()
+    await expectMainSrc(container, imagePreviewUrl('img_b'))
+    expect(container.querySelector('.wb4-stage__prompt')).toBeNull()
+  })
 })

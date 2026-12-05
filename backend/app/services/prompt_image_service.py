@@ -65,6 +65,16 @@ def _prompt_image_links(
     return job_links.union_all(imported_links.distinct()).subquery()
 
 
+def prompt_image_links(
+    *, prompt_id: str | None = None, version_id: str | None = None,
+    prompt_ids: Sequence[str] | None = None,
+):
+    """公开的图库↔提示词归属子查询（搜索等跨服务场景复用，不直接依赖私有实现）。"""
+    return _prompt_image_links(
+        prompt_id=prompt_id, version_id=version_id, prompt_ids=prompt_ids,
+    )
+
+
 def _image_response(image: Image, job_status: str, module_id: str | None) -> PromptImageResponse:
     base = image_response(image)
     return PromptImageResponse(

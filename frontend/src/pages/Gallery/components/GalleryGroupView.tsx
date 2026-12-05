@@ -18,12 +18,13 @@ interface GalleryGroupViewProps {
   hasNext: boolean
   page: number
   onApplyJobFilter: (jobId: string) => void
+  onPreview: (ids: string[], index: number) => void
   onReviewJob: (jobId: string) => void
   onLoadMore: (page: number) => void
 }
 
 export function GalleryGroupView({
-  groups, loading, hasNext, page, onApplyJobFilter, onReviewJob, onLoadMore,
+  groups, loading, hasNext, page, onApplyJobFilter, onPreview, onReviewJob, onLoadMore,
 }: GalleryGroupViewProps) {
   return (
     <div className="gal-group-list">
@@ -39,7 +40,18 @@ export function GalleryGroupView({
           <article
             key={g.job_id}
             className="gal-group"
+            role="button"
+            tabIndex={0}
+            aria-label={`任务 ${shortJobId(g.job_id)}${model ? ` · 底模 ${model}` : ''} · 未审核 ${g.unreviewed} · 保留 ${g.kept} · 收藏 ${g.favorites} · 淘汰 ${g.rejected}；按 Enter 查看该任务`}
             onClick={() => onApplyJobFilter(g.job_id)}
+            onKeyDown={(event) => {
+              // 只处理卡片自身焦点；内部「开始审核」等按钮的按键不冒泡成筛选。
+              if (event.target !== event.currentTarget) return
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                onApplyJobFilter(g.job_id)
+              }
+            }}
           >
             <div className="gal-group__main">
               <div className="gal-group__head">
@@ -64,14 +76,12 @@ export function GalleryGroupView({
                 <span className="gal-group__count gal-group__count--danger">淘汰 {g.rejected}</span>
               </div>
               <div className="gal-group__previews">
-                {previews.length > 0 ? previews.map((imageId) => (
-                  <img
-                    key={imageId}
-                    className="gal-group__thumb"
-                    src={imageThumbUrl(imageId)}
-                    alt=""
-                    loading="lazy"
-                  />
+                {previews.length > 0 ? previews.map((imageId, index) => (
+                  <button type="button" key={imageId} className="gal-group__preview-button"
+                    aria-label={'查看批次大图 ' + (index + 1)}
+                    onClick={event => { event.stopPropagation(); onPreview(previews, index) }}>
+                    <img className="gal-group__thumb" src={imageThumbUrl(imageId)} alt="" loading="lazy" />
+                  </button>
                 )) : <span className="gal-group__preview-empty">暂无预览</span>}
                 {previews.length > 0 && remaining > 0 && (
                   <span className="gal-group__more">+{remaining}</span>

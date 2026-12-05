@@ -1,4 +1,6 @@
+import { Link } from 'react-router-dom'
 import { useState, type DragEvent, type ReactNode } from 'react'
+import { ApiRequestError } from '../../../api/client'
 import { Badge, ConfirmModal, StatusBadge } from '../../../components/ui'
 import { ActionButton, IconButton, IconCancel, IconPause, IconPrev, IconResume } from '../../../components/ui/ui3'
 import {
@@ -12,7 +14,8 @@ import {
   resumeQueue,
   useJobStore,
 } from '../../../stores/jobStore'
-import { MODULE_LABEL, modelLabel, shortJobId, type QueueJobSummaryDTO } from '../../../types/workbench'
+import { MODULE_LABEL, modelLabel, shortJobId, type QueueJobSummaryDTO, type ResumeInterruptedResult } from '../../../types/workbench'
+import { JobPromptSource } from './JobPromptSource'
 
 /** 队列自动暂停原因 → 中文说明（reason 形如 CODE 或 CODE: detail）。 */
 const PAUSE_REASON_LABEL: Record<string, string> = {
@@ -33,18 +36,36 @@ function describePauseReason(reason: string | null | undefined): string {
   return detail ? `${label}：${detail}` : label
 }
 
+function describeRecovery(result: ResumeInterruptedResult): string {
+  const recovered = result.requeued_count + result.resumed_count
+  const changed = result.skipped.filter(({ reason }) => reason === 'WORKFLOW_CHANGED').length
+  const other = result.skipped.filter(({ reason }) => reason !== 'WORKFLOW_CHANGED')
+  const messages: string[] = []
+  if (recovered) messages.push(`已恢复 ${recovered} 个中断任务`)
+  if (changed) messages.push(`${changed} 个旧任务因工作流改版已跳过，可清理后重新生成`)
+  if (other.length) {
+    const reasons = [...new Set(other.map(({ reason }) => reason))]
+    messages.push(`另有 ${other.length} 个任务已跳过（${reasons.join('、')}）`)
+  }
+  if (result.errors.length) messages.push(`${result.errors.length} 个任务恢复失败`)
+  return messages.join('；') || '没有可恢复的中断任务'
+}
+
 /**
  * 队列面板（规范 §五十四）：队列标题 + 全局暂停/继续 + 自动暂停提示 + 固定高度内部滚动列表。
  * 拖拽排序（draggable + DnD handlers）、优先/暂停/取消与队列暂停/继续全部保留。
  * v0.13.2：新增"清理陈旧任务"（跨重启遗留 QUEUED/RUNNING/PAUSED/INTERRUPTED → CANCELLED，不删图）。
  */
-export function QueuePanel() {
+export function QueuePanel({ showScheduleControls = true, compactMaintenance = false }: { showScheduleControls?: boolean; compactMaintenance?: boolean } = {}) {
   const store = useJobStore()
   const [dragJobId, setDragJobId] = useState<string | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   const [clearNotice, setClearNotice] = useState<string | null>(null)
-  const [recoverNotice, setRecoverNotice] = useState<string | null>(null)
+  const [recoverNotice, setRecoverNotice] = useState<{ message: string; failed: boolean } | null>(null)
+  const [recovering, setRecovering] = useState(false)
 
+  const [tab, setTab] = useState<'queued' | 'paused' | 'history'>('queued')
+  const [expanded, setExpanded] = useState<string | null>(null)
   const queued = store.queue?.queued ?? []
   const paused = store.queue?.paused ?? []
   const queueHasActivity = Boolean(store.queue?.running) || queued.length > 0
@@ -56,8 +77,19 @@ export function QueuePanel() {
   }
 
   async function handleResumeInterrupted(): Promise<void> {
-    const n = await resumeInterruptedJobs()
-    setRecoverNotice(n > 0 ? `已恢复 ${n} 个中断任务` : '没有可恢复的中断任务')
+    setRecovering(true)
+    setRecoverNotice(null)
+    try {
+      const result = await resumeInterruptedJobs()
+      setRecoverNotice({ message: describeRecovery(result), failed: result.errors.length > 0 })
+    } catch (error) {
+      setRecoverNotice({
+        message: error instanceof ApiRequestError ? `恢复中断任务失败：${error.message}` : '恢复中断任务失败',
+        failed: true,
+      })
+    } finally {
+      setRecovering(false)
+    }
   }
 
   function moveBefore(sourceId: string, targetId: string): void {
@@ -86,12 +118,8 @@ export function QueuePanel() {
           </span>
         </div>
         <div className="wb-queue__head-right">
-          <ActionButton
-            onClick={() => setConfirmClear(true)}
-          >
-            清理陈旧任务
-          </ActionButton>
-          {queueHasActivity && (
+          {!compactMaintenance && <ActionButton onClick={() => setConfirmClear(true)}>清理陈旧任务</ActionButton>}
+          {showScheduleControls && queueHasActivity && (
             store.queue?.worker.queue_paused ? (
               <ActionButton onClick={() => void resumeQueue()}>继续队列</ActionButton>
             ) : (
@@ -100,7 +128,7 @@ export function QueuePanel() {
           )}
         </div>
       </div>
-      {queueHasActivity && (
+      {showScheduleControls && queueHasActivity && (
         <p className="wb-queue__note">队列只调度后续任务；释放/停止后台引擎请用顶部 Power。</p>
       )}
       {clearNotice && (
@@ -109,27 +137,35 @@ export function QueuePanel() {
         </p>
       )}
       {recoverNotice && (
-        <p className="muted" role="status" onClick={() => setRecoverNotice(null)}>
-          {recoverNotice}
+        <p className={recoverNotice.failed ? 'ds-notice ds-notice--warning' : 'muted'}
+          role={recoverNotice.failed ? 'alert' : 'status'} onClick={() => setRecoverNotice(null)}>
+          {recoverNotice.message}
         </p>
       )}
       {store.queue?.worker.queue_paused && (
         <div className="ds-notice ds-notice--warning" role="alert">
           <p>队列已暂停：{describePauseReason(store.queue.worker.queue_paused_reason)}</p>
-          <ActionButton onClick={() => void resumeQueue()}>恢复队列</ActionButton>
-          <ActionButton onClick={() => void handleResumeInterrupted()}>恢复中断任务</ActionButton>
+          {showScheduleControls && <ActionButton onClick={() => void resumeQueue()}>恢复队列</ActionButton>}
+          <ActionButton loading={recovering} onClick={() => void handleResumeInterrupted()}>恢复中断任务</ActionButton>
         </div>
       )}
-      {queued.length === 0 && paused.length === 0 && <p className="muted">暂无等待任务</p>}
+      {compactMaintenance && <div className="production-queue-tabs">
+        {(['queued', 'paused', 'history'] as const).map((key, index) => <button key={key} type="button" className={'ds-btn ds-btn--sm ds-btn--' + (tab === key ? 'primary' : 'ghost')}
+          aria-pressed={tab === key} onClick={() => { setTab(key); setExpanded(null) }}>{['等待 ('+queued.length+')','暂停 ('+paused.length+')','历史'][index]}</button>)}
+      </div>}
+      {compactMaintenance && tab === 'history' && <Link className="ds-btn ds-btn--secondary ds-btn--sm" to="/prompts?view=history">查看任务历史</Link>}
+      {(!compactMaintenance ? queued.length + paused.length === 0 : tab === 'queued' ? !queued.length : tab === 'paused' && !paused.length) &&
+        <p className="muted">暂无任务</p>}
       {/* 紧凑队列：列表固定高度 + 内部滚动，20+ 任务不再撑高右栏；标题/暂停按钮/自动暂停提示固定在滚动区外。 */}
       <ul
         className="wb-queue-list wb-queue-list--scroll"
         style={{ maxHeight: '300px', overflowY: 'auto' }}
       >
-        {queued.map((item, index) => (
+        {(!compactMaintenance || tab === 'queued') && queued.map((item, index) => (
           <QueueRow
             key={item.id}
             job={item}
+            accordion={compactMaintenance ? { open: expanded === item.id, toggle: () => setExpanded(expanded === item.id ? null : item.id) } : undefined}
             draggable
             dragging={dragJobId === item.id}
             onDragStart={() => setDragJobId(item.id)}
@@ -150,10 +186,11 @@ export function QueuePanel() {
             }
           />
         ))}
-        {paused.map((item) => (
+        {(!compactMaintenance || tab === 'paused') && paused.map((item) => (
           <QueueRow
             key={item.id}
             job={item}
+            accordion={compactMaintenance ? { open: expanded === item.id, toggle: () => setExpanded(expanded === item.id ? null : item.id) } : undefined}
             actions={
               <>
                 <IconButton icon={<IconResume size={14} />} label="继续" onClick={() => void resumeJob(item.id)} />
@@ -163,6 +200,10 @@ export function QueuePanel() {
           />
         ))}
       </ul>
+      {compactMaintenance && <details className="production__maintenance">
+        <summary>队列维护</summary>
+        <ActionButton onClick={() => setConfirmClear(true)}>清理陈旧任务</ActionButton>
+      </details>}
       <ConfirmModal
         open={confirmClear}
         title="清理陈旧任务？"
@@ -181,6 +222,7 @@ export function QueuePanel() {
 interface QueueRowProps {
   job: QueueJobSummaryDTO
   actions: ReactNode
+  accordion?: { open: boolean; toggle: () => void }
   draggable?: boolean
   dragging?: boolean
   onDragStart?: () => void
@@ -189,7 +231,7 @@ interface QueueRowProps {
   onDragEnd?: () => void
 }
 
-function QueueRow({ job, actions, draggable, dragging, onDragStart, onDragOver, onDrop, onDragEnd }: QueueRowProps) {
+function QueueRow({ job, actions, accordion, draggable, dragging, onDragStart, onDragOver, onDrop, onDragEnd }: QueueRowProps) {
   const excerpt = job.positive_prompt_snapshot.trim() || '（无 Prompt）'
   const model = modelLabel(job.model)
   return (
@@ -207,16 +249,19 @@ function QueueRow({ job, actions, draggable, dragging, onDragStart, onDragOver, 
           {job.status === 'PAUSED' && <StatusBadge status="PAUSED" />}
           {/* AI/Agent 直接提交的任务在队列里单独标识，避免与页面提交混淆。 */}
           {job.source === 'agent' && <Badge tone="info">AI 提交</Badge>}
-          <span title={excerpt}>{excerpt.length > 18 ? `${excerpt.slice(0, 18)}…` : excerpt}</span>
+          {accordion && <button type="button" className="ds-btn ds-btn--ghost ds-btn--sm" aria-expanded={accordion.open} onClick={accordion.toggle}>{accordion.open ? "▾" : "▸"} <span title={excerpt}>{excerpt.slice(0,18)}</span></button>}
+          {!accordion && <span title={excerpt}>{excerpt.length > 18 ? `${excerpt.slice(0, 18)}…` : excerpt}</span>}
         </div>
+        {/* 引用提示词库版本提交的任务显示可读溯源；精确有效时可直接跳到该版本图库。 */}
+        {(!accordion || accordion.open) && <><JobPromptSource job={job} />
         <div className="wb-queue-item__meta muted">
           {shortJobId(job.id)} · {model ? `${model} · ` : ''}{job.requested_count} 张 ·{' '}
           {job.stages && job.stages.length > 1
             ? job.stages.map((stage) => MODULE_LABEL[stage.module_id] ?? stage.module_id).join(' + ')
             : MODULE_LABEL[job.module_id ?? ''] ?? '基础生成'}
-        </div>
+        </div></>}
       </div>
-      <div className="wb-queue-item__actions">{actions}</div>
+      {(!accordion || accordion.open) && <div className="wb-queue-item__actions">{actions}</div>}
     </li>
   )
 }

@@ -18,6 +18,13 @@
   border-bottom: 1px solid var(--border);
 }
 
+.gal-page__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .gal-page__header h1 {
   margin: 0;
   color: var(--text-primary);
@@ -122,6 +129,9 @@
   flex-wrap: wrap;
   margin-bottom: var(--space-3);
 }
+
+.gal-search { display: flex; align-items: center; gap: var(--space-1); }
+.gal-search__input { width: 190px; }
 .gal-toolbar .ds-tabs { border-bottom: none; margin-bottom: 0; }
 .gal-toolbar__spacer { flex: 1; }
 
@@ -150,6 +160,7 @@
   padding: var(--space-8) var(--space-4);
 }
 .gal-empty__title { margin: 0 0 var(--space-2); font-size: var(--text-lg); }
+.gal-empty__action { margin-top: var(--space-3); }
 
 .gal-undo-btn { margin-left: var(--space-2); }
 
@@ -166,6 +177,18 @@
 .gal-card:hover { border-color: var(--accent); }
 .gal-card--selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* 卡片主操作命中层：真实 button 覆盖媒体区，收藏/下载仍在其上层。 */
+.gal-card__hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
 .gal-card__ph {
   position: absolute;
   inset: 0;
@@ -178,6 +201,7 @@
 .gal-card__err {
   position: absolute;
   inset: 0;
+  z-index: 2;
   width: 100%;
   display: flex;
   align-items: center;
@@ -461,6 +485,48 @@ button.gal-group__main {
   font-size: 12px;
 }
 
+/* 当前筛选一览：URL 中所有生效条件都可单独移除 */
+.gal-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  margin: 0 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.gal-active-filters__label {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.gal-active-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 2px 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.gal-active-filter__remove {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gal-active-filter__remove:hover,
+.gal-active-filter__remove:focus-visible {
+  color: var(--text-primary);
+  background: var(--surface-1);
+}
+
 .gal-segmented {
   padding: 2px;
   border-radius: 9px;
@@ -609,7 +675,7 @@ button.gal-group__main {
 }
 
 .gal-card:hover .gal-card__overlay,
-.gal-card:focus-visible .gal-card__overlay,
+.gal-card__hit:focus-visible ~ .gal-card__overlay,
 .gal-card--selected .gal-card__overlay {
   opacity: 1;
   transform: none;
@@ -631,6 +697,21 @@ button.gal-group__main {
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
   font-size: 10px;
+}
+
+/* 悬停覆盖层：底模短名与 AI 直提标识（列表接口按 Job 回填） */
+.gal-card__overlay-model {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.gal-card__overlay-ai {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #0b0f14;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .gal-card__overlay-actions {
@@ -669,9 +750,9 @@ button.gal-group__main {
   outline-offset: -2px;
 }
 
-.gal-card:focus-visible {
+.gal-card__hit:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline-offset: 2px; /* 键盘焦点外环，区别于选中内环 */
 }
 
 /* ===== Phase 0.18：任务分组卡片 ===== */
@@ -862,3 +943,34 @@ button.gal-group__main {
 }
 /* contain 为默认；选择「填充显示」时统一裁剪铺满（整齐网格与瀑布流都适用）。 */
 .gal-grid--fit-cover .gal-card__media > img { object-fit: cover; }
+
+.gal-card__preview {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-start: 6px;
+  z-index: 3;
+}
+
+.gal-group__preview-button {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.gal-group__preview-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.gal-page { height:100%; min-height:0; margin:0; display:flex; flex-direction:column; }
+.gal-workspace { flex:1; min-height:0; grid-template-columns:144px minmax(0,1fr); }
+.gal-workspace__sidebar { overflow:auto; }
+.gal-workspace__main { display:flex; flex-direction:column; min-height:0; padding-bottom:0; }
+.gal-workspace__main > :not(.gal-results) { flex-shrink:0; }
+.gal-results { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding-bottom:16px; }
+@media(max-width:900px) {
+ .gal-workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+}

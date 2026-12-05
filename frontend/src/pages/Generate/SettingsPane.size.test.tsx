@@ -7,6 +7,7 @@ const mockSetSize = vi.fn()
 
 vi.mock('../../stores/workbenchStore', () => ({
   useWorkbench: (...args: unknown[]) => mockUseWorkbench(...args),
+  restoredWorkflowBlockReason: vi.fn(() => undefined),
   isImageCapablePrimary: vi.fn(() => true),
   isImageStartModule: vi.fn(() => false),
   imagePrimaryCandidates: vi.fn(() => []),

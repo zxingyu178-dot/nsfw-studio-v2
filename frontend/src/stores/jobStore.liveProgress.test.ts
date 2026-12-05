@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { subscribeJobEvents } from '../api/client'
 import type { JobEventDTO } from '../types/workbench'
 
 // ===== 模拟 api client（不建立真实 EventSource / HTTP） =====
@@ -19,6 +20,8 @@ import {
   handleJobEvent,
   liveProgressForStageItem,
   refreshJobs,
+  startJobStore,
+  stopJobStore,
 } from './jobStore'
 
 const EMPTY_QUEUE = { worker: { running: false }, running: null, queued: [], paused: [] }
@@ -147,4 +150,32 @@ describe('jobStore liveProgress（v0.15 Task 8 / v0.15.1 stage_item_id）', () =
     expect(map['stage_item_2']).toBeDefined()
     expect(map['stage_item_2'].engineStage).toBe('process_stage')
   })
+})
+
+it('后台 SSE 连接正常时避免重复轮询，断线保持兜底，回到前台立即同步', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    startJobStore()
+    await vi.advanceTimersByTimeAsync(0)
+    const connection = vi.mocked(subscribeJobEvents).mock.lastCall![1]!
+    connection('open')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(mocks.queue).toHaveBeenCalledTimes(1)
+    connection('error')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(mocks.queue).toHaveBeenCalledTimes(3)
+    connection('open')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.queue).toHaveBeenCalledTimes(3)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.queue).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.queue).toHaveBeenCalledTimes(5)
+    expect(mocks.engineStatus).toHaveBeenCalledTimes(5)
+  } finally {
+    stopJobStore()
+    visibility.mockRestore()
+  }
 })

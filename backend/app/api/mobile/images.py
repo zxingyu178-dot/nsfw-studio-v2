@@ -221,6 +221,8 @@ def image_gallery(
     search: str | None = Query(default=None, max_length=200),
     tag: str | None = Query(default=None, max_length=100),
     model: str | None = Query(default=None, max_length=200),
+    job_id: str | None = Query(default=None, min_length=1, max_length=64),
+    job_source: Literal['ai', 'web', 'resume', 'none'] | None = None,
     session: Session = Depends(get_session),
     _device: MobileReviewDevice = Depends(get_current_device),
 ) -> dict:
@@ -228,8 +230,19 @@ def image_gallery(
         session, sort=sort, from_utc=from_utc, before_utc=before_utc,
         page_cursor=page_cursor, scope_cursor=scope_cursor, anchor_id=anchor_id, limit=limit,
         prompt_id=prompt_id, version_id=version_id, status=status, category=category,
-        favorite=favorite, search=search, tag=tag, model=model,
+        favorite=favorite, search=search, tag=tag, model=model, job_id=job_id,
+        job_source=job_source,
     )
+
+
+@router.get("/jobs", summary="最近任务候选：按最新产出倒序（手机图库「任务」筛选）")
+def image_jobs(
+    limit: int = Query(default=20, ge=1, le=50),
+    session: Session = Depends(get_session),
+    _device: MobileReviewDevice = Depends(get_current_device),
+) -> dict:
+    """只读：返回最近有产出的 Job（job_id / count / model），供图库直接按任务浏览。"""
+    return {"items": mobile_gallery_service.job_options(session, limit)}
 
 
 @router.get("/models", summary="底模候选：按任务快照统计图片数（手机图库筛选）")
@@ -239,6 +252,15 @@ def image_models(
 ) -> dict:
     """与桌面 `GET /api/v1/images/models` 同源；只读，不暴露路径。"""
     return {"items": image_service.list_models(session)}
+
+
+@router.get("/job-sources", summary="提交来源候选：四分类及图片数（手机图库筛选）")
+def image_job_sources(
+    session: Session = Depends(get_session),
+    _device: MobileReviewDevice = Depends(get_current_device),
+) -> dict:
+    """与桌面 `GET /api/v1/images/job-sources` 同源；只读，返回固定顺序 ai/web/resume/none。"""
+    return {"items": image_service.job_source_options(session)}
 
 
 @router.get("/{image_id}/details", summary="V2 图片详情（生成快照 / 可靠 Prompt 关联）")

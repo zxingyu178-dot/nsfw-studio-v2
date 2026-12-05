@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from 'react'
 import { ApiRequestError, engineRuntimeApi, jobApi } from '../api/client'
-import type { EngineRuntimeDTO, EngineRuntimeState } from '../types/workbench'
+import { shortJobId, type EngineRuntimeDTO, type EngineRuntimeState } from '../types/workbench'
 import { Button, ConfirmModal } from './ui'
 import { useFocusGuard } from './ui/useOverlay'
 import './EngineControlPopover.css'
@@ -66,6 +66,8 @@ export function EngineRuntimeBody({ panelRef, triggerSelector, onClose }: Engine
   const [error, setError] = useState<string | null>(null)
   const [acting, setActing] = useState(false)
   const [confirmAction, setConfirmAction] = useState<'stop' | 'restart' | null>(null)
+
+  const [affectedJob, setAffectedJob] = useState('')
 
   // 焦点管理：打开时进入面板，关闭后回到触发元素
   useFocusGuard(true, panelRef)
@@ -179,11 +181,13 @@ export function EngineRuntimeBody({ panelRef, triggerSelector, onClose }: Engine
       try {
         const queue = await jobApi.queue()
         if (queue.running) {
+          setAffectedJob(shortJobId(queue.running.id))
           setConfirmAction(action)
           return
         }
       } catch {
-        // 队列查询失败：按无 RUNNING Job 处理，直接动作
+        setError('无法确认当前队列状态，请重试')
+        return
       }
       if (action === 'stop') void runStop(false)
       else void runRestart(false)
@@ -356,7 +360,7 @@ export function EngineRuntimeBody({ panelRef, triggerSelector, onClose }: Engine
       <ConfirmModal
         open={confirmAction !== null}
         title="停止生图引擎？"
-        message="当前图片仍在生成。停止引擎会中断当前图片，并暂停后续队列。"
+        message={`批次 ${affectedJob} 的当前图片仍在生成。停止引擎会中断当前图片，并暂停后续队列。`}
         confirmText="仍然停止"
         cancelText="取消"
         danger

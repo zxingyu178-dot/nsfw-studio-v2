@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, createEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { imageApi } from '../../api/client'
 import { ReviewMode } from './ReviewMode'
@@ -89,8 +89,7 @@ describe('ReviewMode 审核选片', () => {
   })
 })
 
-describe('KeyboardReview 快捷键', () => {
-  it('方向键切换；A 保留 / D 淘汰 / F 收藏(favorite)；Space 放大', async () => {
+describe('KeyboardReview 快捷键', () => {  it('方向键切换；A 保留 / D 淘汰 / F 收藏(favorite)；Space 放大', async () => {
     const { container } = renderMode()
     expect(screen.getByText('1 / 3')).toBeInTheDocument()
 
@@ -116,5 +115,56 @@ describe('KeyboardReview 快捷键', () => {
     // Space 放大：img 进入 zoomed 态
     fireEvent.keyDown(document, { key: ' ' })
     expect(container.querySelector('.rv-img--zoomed')).toBeTruthy()
+  })
+})
+
+describe('ReviewMode 模态焦点', () => {
+  it('打开时焦点进入弹层，关闭后回到触发按钮', () => {
+    const trigger = document.createElement('button')
+    trigger.textContent = '打开审核'
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    const view = renderMode()
+    expect(screen.getByRole('dialog', { name: '审核模式' })).toHaveFocus()
+
+    view.unmount()
+    expect(trigger).toHaveFocus()
+    trigger.remove()
+  })
+
+  it('Tab 在弹层内循环，不逃到背景', () => {
+    renderMode()
+    const dialog = screen.getByRole('dialog', { name: '审核模式' })
+    const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ))
+    expect(focusables.length).toBeGreaterThan(1)
+
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    // 从弹层容器本身出发：Tab 进入第一个控件，Shift+Tab 落到最后一个。
+    dialog.focus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+    expect(last).toHaveFocus()
+
+    last.focus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(first).toHaveFocus()
+
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
+    expect(last).toHaveFocus()
+  })
+
+  it('焦点在按钮上时 Space 留给原生激活，不触发放大', () => {
+    renderMode()
+    const close = screen.getByRole('button', { name: '退出审核' })
+    close.focus()
+
+    const event = createEvent.keyDown(close, { key: ' ', code: 'Space' })
+    fireEvent(close, event)
+    expect(event.defaultPrevented).toBe(false)
   })
 })

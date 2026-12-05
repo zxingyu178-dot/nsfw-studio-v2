@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ApiRequestError, imageApi, reviewSessionApi, type ImageStatsParams, type ReviewSessionSummaryDTO } from '../../api/client'
 import { emptyWorkbenchSnapshot } from '../../stores/workbenchStore'
-import { Badge, Button, ConfirmModal } from '../../components/ui'
+import { Button, ConfirmModal } from '../../components/ui'
 import {
+  IMAGE_STATUS_LABEL,
+  modelLabel,
   normalizeImageStatus,
   shortJobId,
   type CleanupRejectedResult,
@@ -12,8 +14,16 @@ import {
 } from '../../types/workbench'
 import { ImageLightbox } from '../../components/ImageLightbox'
 import { LightboxInfoPanel } from '../../components/LightboxInfoPanel'
+import { promptLinkLabel, usePromptInfo } from '../../components/imageMeta'
 import { ReviewMode, type ReviewPageLoader } from './ReviewMode'
-import { useGalleryQuery, type GalleryCategory, type GalleryModel, type GallerySeries, type GallerySource } from './hooks/useGalleryQuery'
+import {
+  useGalleryQuery,
+  type GalleryCategory,
+  type GalleryModel,
+  type GallerySeries,
+  type GallerySource,
+  type GallerySubmitSource,
+} from './hooks/useGalleryQuery'
 import { useGallerySelection } from './hooks/useGallerySelection'
 import { useGalleryPrefs } from './hooks/useGalleryPrefs'
 import { createReviewSessionAdapter, sameReviewScope, type ReviewSessionAdapter } from './hooks/useReviewSession'
@@ -22,6 +32,7 @@ import { GalleryGrid } from './components/GalleryGrid'
 import { GallerySelectionBar } from './components/GallerySelectionBar'
 import { GalleryGroupView } from './components/GalleryGroupView'
 import { GalleryDetailDrawer } from './components/GalleryDetailDrawer'
+import { GalleryActiveFilters, type GalleryFilterChip } from './components/GalleryActiveFilters'
 import { CleanupRejectedDialog } from './components/CleanupRejectedDialog'
 import { ResumeReviewDialog } from './components/ResumeReviewDialog'
 import { GallerySidebar, type GallerySidebarKey } from './components/GallerySidebar'
@@ -51,6 +62,13 @@ const BATCH_STATUS_LIMIT = 500
 /** v0.37.3：废片删除每批张数——批量小才能持续刷新进度，单个请求也不会超时 */
 const CLEANUP_BATCH_SIZE = 50
 
+/** 当前筛选一览的显示标签：与工具栏下拉 / 手机摘要同口径。 */
+const SUBMIT_SOURCE_FILTER_LABEL: Record<string, string> = {
+  ai: 'AI 提交', web: '网页提交', resume: '续跑', none: '未记录',
+}
+const SOURCE_FILTER_LABEL: Record<string, string> = { comfyui: '生成', import: 'V1 导入' }
+const CATEGORY_FILTER_LABEL: Record<string, string> = { anime: '动漫', imported: '导入' }
+
 function batchActionLabel(status: BatchReviewStatus): string {
   if (status === 'KEEP') return '保留'
   if (status === 'REJECT') return '淘汰'
@@ -65,7 +83,12 @@ export default function GalleryPage() {
   const categoryParam = searchParams.get('category')
   const seriesParam = searchParams.get('series')
   const modelParam = searchParams.get('model')
+  const jobSourceParam = searchParams.get('job_source')
+  const searchParam = searchParams.get('q') ?? ''
   const statusParam = searchParams.get('status')
+  // 提示词版本筛选走 URL（?prompt=<id>&prompt_version=<id>），与手机图库「只看同提示词版本」同口径
+  const promptParam = searchParams.get('prompt') ?? ''
+  const promptVersionParam = searchParams.get('prompt_version') ?? ''
   const sourceFilter: GallerySource =
     sourceParam === 'comfyui' || sourceParam === 'import' ? sourceParam : ''
   const categoryFilter: GalleryCategory =
@@ -74,12 +97,20 @@ export default function GalleryPage() {
   const seriesFilter: GallerySeries = seriesParam ?? ''
   // 底模过滤同样走 URL（?model=NoobAI-XL-v1.1.safetensors）
   const modelFilter: GalleryModel = modelParam ?? ''
+  // 提交来源过滤走 URL（?job_source=ai|web|resume|none）；非法值由下方 effect 清理
+  const submitSourceFilter: GallerySubmitSource =
+    jobSourceParam === 'ai' || jobSourceParam === 'web' || jobSourceParam === 'resume'
+      || jobSourceParam === 'none'
+      ? jobSourceParam
+      : ''
 
   const [view, setView] = useState<'flat' | 'group'>('flat')
   // 0024：系列下拉的候选（来自 /api/v1/images/series，随新任务产生自动更新）
   const [seriesOptions, setSeriesOptions] = useState<{ series: string; count: number }[]>([])
   // 底模下拉候选（来自 /api/v1/images/models，按任务快照统计）
   const [modelOptions, setModelOptions] = useState<{ model: string; count: number }[]>([])
+  // 提交来源下拉候选（来自 /api/v1/images/job-sources，含四分类计数）
+  const [submitSourceOptions, setSubmitSourceOptions] = useState<{ value: string; count: number }[]>([])
 
   useEffect(() => {
     // 兼容尚未提供系列清单端点的旧前端 API / 测试桩；系列只是增强筛选，
@@ -101,12 +132,34 @@ export default function GalleryPage() {
     return () => { alive = false }
   }, [])
 
+  useEffect(() => {
+    // 旧后端 / 测试桩可能没有 jobSources：保持固定四项无计数，不阻断图库主体。
+    if (typeof imageApi.jobSources !== 'function') return
+    let alive = true
+    imageApi.jobSources()
+      .then((res) => { if (alive) setSubmitSourceOptions(res.items ?? []) })
+      .catch(() => { /* 旧后端未迁移时保持空候选 */ })
+    return () => { alive = false }
+  }, [])
+
   const tab = statusParam === 'NEW' || statusParam === 'ARCHIVED' || statusParam === 'FAVORITE' ? statusParam : 'ALL'
   const subStatus = statusParam === 'KEEP' || statusParam === 'REJECT' ? statusParam : ''
   const activeSidebar: GallerySidebarKey = subStatus || tab
-  const query = useGalleryQuery(jobFilter, sourceFilter, categoryFilter, seriesFilter, tab, subStatus, modelFilter)
+  const galleryRef = useRef<HTMLElement>(null)
+  const overlayOpenRef = useRef(false)
+  const canPrepend = useCallback(() => {
+    const scroller = galleryRef.current?.querySelector('.gal-results') ?? galleryRef.current?.closest('.app-shell__main')
+    return !overlayOpenRef.current && (scroller?.scrollTop ?? window.scrollY ?? 0) <= 1
+  }, [])
+  const query = useGalleryQuery(
+    jobFilter, sourceFilter, categoryFilter, seriesFilter, tab, subStatus, modelFilter,
+    submitSourceFilter, searchParam, promptParam, promptVersionParam, canPrepend,
+  )
   const selection = useGallerySelection()
   const prefs = useGalleryPrefs()
+  // 筛选徽标需要可读的提示词名称与版本号；名称读取失败时退回显示 ID，不阻断图库。
+  const promptFilterInfo = usePromptInfo(promptParam || null, promptVersionParam || null)
+  const promptFilterLabel = promptLinkLabel(promptFilterInfo)
 
   const [detail, setDetail] = useState<ImageDTO | null>(null)
   const detailTimer = useRef<number | null>(null)
@@ -119,7 +172,11 @@ export default function GalleryPage() {
   const [notice, setNotice] = useState<{ text: string; undoable?: boolean } | null>(null)
   const [canUndo, setCanUndo] = useState(false)
   const undoStack = useRef<UndoEntry[]>([])
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const [groupPreview, setGroupPreview] = useState<{ ids: string[]; index: number } | null>(null)
+  const [lightboxImage, setLightboxImage] = useState<ImageDTO | null>(null)
+  const lightboxImages = lightboxImage && !query.items.some(image => image.id === lightboxImage.id)
+    ? [lightboxImage, ...query.items] : query.items
+  const lightboxIndex = lightboxImages.findIndex(image => image.id === lightboxImage?.id)
 
   // v0.37.4：点击「开始审核」若发现未完成批次，先让用户选「继续上次 / 新建一批」
   const [resumePrompt, setResumePrompt] = useState<ReviewSessionSummaryDTO | null>(null)
@@ -139,6 +196,27 @@ export default function GalleryPage() {
   // v0.37.3：按批删除的可视进度（done/total），避免单个长请求让用户以为卡死
   const [cleanupProgress, setCleanupProgress] = useState<{ done: number; total: number } | null>(null)
   const cleanupRequestRef = useRef(0)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  // 覆盖层打开时，搜索框已被遮住：快捷键必须让位给弹层/抽屉自身的按键处理。
+  const overlayOpen = detail !== null || lightboxImage !== null || groupPreview !== null || resumePrompt !== null ||
+    reviewSession !== null || pendingBatchReview !== null || cleanupPreview !== null ||
+    cleanupImageIds !== null || cleanupLoading
+  overlayOpenRef.current = overlayOpen
+
+  // “/” 快速聚焦图库搜索；输入框/下拉聚焦或覆盖层打开时不抢占按键。
+  useEffect(() => {
+    if (overlayOpen) return
+    function onKey(event: KeyboardEvent): void {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      event.preventDefault()
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [overlayOpen])
 
   useEffect(() => {
     if (sourceParam === null || sourceFilter !== '') return
@@ -153,6 +231,22 @@ export default function GalleryPage() {
     next.delete('category')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams, categoryFilter, categoryParam])
+
+  useEffect(() => {
+    // 清理非法提交来源参数（如 ?job_source=foo），避免 URL 与 UI 长期不一致
+    if (jobSourceParam === null || submitSourceFilter !== '') return
+    const next = new URLSearchParams(searchParams)
+    next.delete('job_source')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, submitSourceFilter, jobSourceParam])
+
+  useEffect(() => {
+    // 版本筛选必须依附提示词；手改 URL 只留 prompt_version 时清理，避免静默失效。
+    if (!promptVersionParam || promptParam) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('prompt_version')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, promptParam, promptVersionParam])
 
   // 按任务分组：进入 group 视图且无 jobFilter 时加载第一页
   useEffect(() => {
@@ -197,10 +291,47 @@ export default function GalleryPage() {
     setSearchParams(next)
   }
 
+  function applySubmitSourceFilter(jobSource: GallerySubmitSource): void {
+    const next = new URLSearchParams(searchParams)
+    if (jobSource) next.set('job_source', jobSource)
+    else next.delete('job_source')
+    setSearchParams(next)
+  }
+
+  function applyPromptVersionFilter(promptId: string | null, versionId: string | null): void {
+    const next = new URLSearchParams(searchParams)
+    if (promptId) {
+      next.set('prompt', promptId)
+      if (versionId) next.set('prompt_version', versionId)
+      else next.delete('prompt_version')
+    } else {
+      next.delete('prompt')
+      next.delete('prompt_version')
+    }
+    setSearchParams(next)
+  }
+
+  function applySearch(value: string): void {
+    const next = new URLSearchParams(searchParams)
+    const term = value.trim()
+    if (term) next.set('q', term)
+    else next.delete('q')
+    if (next.toString() !== searchParams.toString()) setSearchParams(next)
+  }
+
   function applyStatusFilter(key: GallerySidebarKey): void {
     const next = new URLSearchParams(searchParams)
     if (key === 'ALL') next.delete('status')
     else next.set('status', key)
+    if (next.toString() !== searchParams.toString()) setSearchParams(next)
+  }
+
+  /** 清空图库筛选（保留排序与布局）：用于筛选无结果时的空态出口。 */
+  function clearAllFilters(): void {
+    const next = new URLSearchParams(searchParams)
+    for (const key of ['job', 'source', 'category', 'series', 'model', 'job_source', 'status', 'q', 'prompt', 'prompt_version']) {
+      next.delete(key)
+    }
     if (next.toString() !== searchParams.toString()) setSearchParams(next)
   }
 
@@ -242,13 +373,11 @@ export default function GalleryPage() {
       detailTimer.current = null
     }
     if (selection.selectMode) return
-    const index = query.items.findIndex((item) => item.id === image.id)
-    if (index >= 0) setLightboxIndex(index)
+    setLightboxImage(image)
   }
 
   function openLightboxAt(image: ImageDTO): void {
-    const index = query.items.findIndex((item) => item.id === image.id)
-    if (index >= 0) setLightboxIndex(index)
+    setLightboxImage(image)
   }
 
   async function selectCurrentFilter(): Promise<void> {
@@ -415,7 +544,7 @@ export default function GalleryPage() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return
       }
-      if (lightboxIndex !== null || reviewSession !== null) return
+      if (lightboxImage !== null || groupPreview !== null || reviewSession !== null) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         void undoLast()
@@ -503,6 +632,29 @@ export default function GalleryPage() {
     next.delete('review')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams])
+
+  /** 当前是否有可带入审核的筛选（任务/提示词版本/提交来源/底模/系列/分类/来源/状态）。 */
+  const reviewScopeActive = Boolean(
+    jobFilter || promptParam || submitSourceFilter || modelFilter || seriesFilter
+    || categoryFilter || sourceFilter || subStatus || searchParam.trim(),
+  ) || tab !== 'ALL'
+
+  /** 按当前图库筛选直接审核：不新建冻结会话，分页 loader + 同口径统计，
+   *  打标走 imageApi.setStatus（与静态集合模式一致），适合“先筛 AI/底模再逐张过”。 */
+  function startFilteredReview(): void {
+    const { page: _page, page_size: pageSize, ...filters } = query.listQuery()
+    const statsParams = query.buildStatsParams()
+    setReviewSession({
+      title: '审核当前筛选',
+      statsParams,
+      loader: {
+        loadPage: (page) =>
+          imageApi
+            .list({ ...filters, sort: 'created_asc', page, page_size: pageSize })
+            .then((p) => ({ items: p.items, has_next: p.has_next, total: p.total })),
+      },
+    })
+  }
 
   /** Phase 0.11.1：按 Job 打开 Review Mode——取消 page_size=100 上限，分页拉全直到 has_next=false */
   function startReviewJob(jobId: string): void {
@@ -632,19 +784,96 @@ export default function GalleryPage() {
     }
   }
 
+  // 当前筛选一览：所有生效条件（含详情/灯箱跳转带入的底模与来源）都能单独移除。
+  const activeFilterChips: GalleryFilterChip[] = []
+  if (searchParam.trim()) {
+    activeFilterChips.push({
+      key: 'q', label: `搜索「${searchParam.trim()}」`, onRemove: () => applySearch(''),
+    })
+  }
+  if (subStatus || tab !== 'ALL') {
+    const statusLabel = subStatus
+      ? IMAGE_STATUS_LABEL[subStatus]
+      : tab === 'FAVORITE' ? '收藏' : tab === 'NEW' || tab === 'ARCHIVED' ? IMAGE_STATUS_LABEL[tab] : '全部'
+    activeFilterChips.push({
+      key: 'status', label: `状态：${statusLabel}`, onRemove: () => applyStatusFilter('ALL'),
+    })
+  }
+  if (jobFilter) {
+    activeFilterChips.push({
+      key: 'job', label: `任务：${shortJobId(jobFilter)}`, onRemove: () => applyJobFilter(null),
+    })
+  }
+  if (promptParam) {
+    activeFilterChips.push({
+      key: 'prompt',
+      label: `${promptVersionParam ? '提示词版本' : '提示词'}：${promptFilterLabel ?? promptParam}`,
+      onRemove: () => applyPromptVersionFilter(null, null),
+    })
+  }
+  if (modelFilter) {
+    const label = modelFilter === '__none__' ? '未记录' : modelLabel(modelFilter) ?? modelFilter
+    activeFilterChips.push({
+      key: 'model', label: `底模：${label}`, onRemove: () => applyModelFilter(''),
+    })
+  }
+  if (submitSourceFilter) {
+    activeFilterChips.push({
+      key: 'job_source',
+      label: `提交：${SUBMIT_SOURCE_FILTER_LABEL[submitSourceFilter] ?? submitSourceFilter}`,
+      onRemove: () => applySubmitSourceFilter(''),
+    })
+  }
+  if (sourceFilter) {
+    activeFilterChips.push({
+      key: 'source',
+      label: `来源：${SOURCE_FILTER_LABEL[sourceFilter] ?? sourceFilter}`,
+      onRemove: () => applySourceFilter(''),
+    })
+  }
+  if (categoryFilter) {
+    activeFilterChips.push({
+      key: 'category',
+      label: `分类：${CATEGORY_FILTER_LABEL[categoryFilter] ?? categoryFilter}`,
+      onRemove: () => applyCategoryFilter(''),
+    })
+  }
+  if (seriesFilter) {
+    activeFilterChips.push({
+      key: 'series',
+      label: `系列：${seriesFilter === '__none__' ? '未归属系列' : seriesFilter}`,
+      onRemove: () => applySeriesFilter(''),
+    })
+  }
+
   return (
     <>
-      <section className="gal-page" aria-labelledby="gallery-title">
+      <section ref={galleryRef} className="gal-page" aria-labelledby="gallery-title">
         <header className="gal-page__header">
           <h1 id="gallery-title">图库</h1>
-          <Button size="sm" variant="primary" onClick={() => void startReview()}>审核</Button>
         </header>
         <div className="gal-workspace">
           <GallerySidebar active={activeSidebar} total={query.total} onChange={applyStatusFilter} />
           <main className="gal-workspace__main gal-workspace__canvas">
       <GalleryToolbar
+        reviewActions={<div className="gal-page__actions">
+            {reviewScopeActive && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={startFilteredReview}
+                title="只审核当前筛选命中的图片"
+              >
+                审核筛选
+              </Button>
+            )}
+            <Button size="sm" variant="primary" onClick={() => void startReview()}>审核</Button>
+          </div>}
         view={view}
         onToggleView={() => setView(view === 'group' ? 'flat' : 'group')}
+        search={searchParam}
+        onSearchChange={applySearch}
+        searchInputRef={searchInputRef}
         source={sourceFilter}
         onSourceChange={applySourceFilter}
         category={categoryFilter}
@@ -655,6 +884,9 @@ export default function GalleryPage() {
         model={modelFilter}
         onModelChange={applyModelFilter}
         modelOptions={modelOptions}
+        submitSource={submitSourceFilter}
+        onSubmitSourceChange={applySubmitSourceFilter}
+        submitSourceOptions={submitSourceOptions}
         sort={query.sort}
         onSortChange={query.setSort}
         density={prefs.density}
@@ -671,6 +903,8 @@ export default function GalleryPage() {
         importInputRef={importInputRef}
         onImportChange={(event) => void handleImport(event)}
       />
+
+      <GalleryActiveFilters chips={activeFilterChips} onClearAll={clearAllFilters} />
 
       {selection.selectMode && (
         <GallerySelectionBar
@@ -698,15 +932,6 @@ export default function GalleryPage() {
         </p>
       )}
 
-      {jobFilter && (
-        <div className="gal-toolbar">
-          <Badge>任务筛选：{shortJobId(jobFilter)}</Badge>
-          <Button size="sm" variant="ghost" onClick={() => applyJobFilter(null)}>
-            清除筛选
-          </Button>
-        </div>
-      )}
-
       {query.error && <p className="ds-notice ds-notice--error">{query.error}</p>}
 
       {/* v0.37 P1-B：深页浏览时新图只提示，不把已加载列表压回第一页。 */}
@@ -719,7 +944,7 @@ export default function GalleryPage() {
         </p>
       )}
 
-      {/* ===== 按任务分组 ===== */}
+      <div className="gal-results" data-overlay-scroll-root tabIndex={0}>
       {view === 'group' && !jobFilter && (
         <GalleryGroupView
           groups={query.groups}
@@ -727,13 +952,19 @@ export default function GalleryPage() {
           hasNext={query.groupsHasNext}
           page={query.groupsPage}
           onApplyJobFilter={applyJobFilter}
+          onPreview={(ids, index) => setGroupPreview({ ids, index })}
           onReviewJob={startReviewJob}
           onLoadMore={query.loadGroups}
         />
       )}
 
       {/* ===== 图片 Grid ===== */}
-      {(view === 'flat' || jobFilter) && (
+      {(view === 'flat' || jobFilter) && (query.firstPageError ? (
+        <div className="ds-notice ds-notice--error" role="alert">
+          图库加载失败 · {query.firstPageError}{' '}
+          <Button size="sm" variant="secondary" onClick={query.loadFirst}>重试加载图库</Button>
+        </div>
+      ) : (
         <GalleryGrid
           items={query.items}
           total={query.total}
@@ -749,8 +980,11 @@ export default function GalleryPage() {
           onCardDoubleClick={handleCardDoubleClick}
           onToggleFavorite={handleToggleFavorite}
           sentinelRef={query.sentinelRef}
+          filtered={reviewScopeActive}
+          onClearFilters={clearAllFilters}
         />
-      )}
+      ))}
+            </div>
           </main>
         </div>
       </section>
@@ -769,27 +1003,36 @@ export default function GalleryPage() {
           onFavoriteStart={(prev) => recordUndo({ imageId: detail.id, favorite: prev, label: '收藏修改' })}
           onPreviewLightbox={() => openLightboxAt(detail)}
           onFilterModel={(model) => { setDetail(null); applyModelFilter(model) }}
+          onFilterJob={(jobId) => { setDetail(null); applyJobFilter(jobId) }}
+          onFilterSubmitSource={(source) => { setDetail(null); applySubmitSourceFilter(source) }}
+          onFilterPromptVersion={(promptId, versionId) => { setDetail(null); applyPromptVersionFilter(promptId, versionId) }}
           onDeleted={() => { setDetail(null); query.loadFirst() }}
         />
       )}
 
-      {lightboxIndex !== null && (
+      {groupPreview && <ImageLightbox images={groupPreview.ids.map(id => ({ id }))} index={groupPreview.index}
+        onClose={() => setGroupPreview(null)}
+        onNavigate={index => setGroupPreview({ ...groupPreview, index })} />}
+      {lightboxImage !== null && (
         <ImageLightbox
-          images={query.items}
+          images={lightboxImages}
           index={lightboxIndex}
           hasMore={query.hasNext}
           onLoadMore={() => query.loadNext()}
           loadingMore={query.loadingMore}
-          onClose={() => setLightboxIndex(null)}
-          onNavigate={(next) => setLightboxIndex(next)}
+          onClose={() => setLightboxImage(null)}
+          onNavigate={(next) => setLightboxImage(lightboxImages[next] ?? null)}
           renderSidePanel={(img) => (
             <LightboxInfoPanel
               image={img}
               onUpdated={(u) => query.applyItemUpdated(u)}
-              onFilterModel={(model) => { setLightboxIndex(null); applyModelFilter(model) }}
+              onFilterModel={(model) => { setLightboxImage(null); applyModelFilter(model) }}
+              onFilterJob={(jobId) => { setLightboxImage(null); applyJobFilter(jobId) }}
+              onFilterSubmitSource={(source) => { setLightboxImage(null); applySubmitSourceFilter(source) }}
+              onFilterPromptVersion={(promptId, versionId) => { setLightboxImage(null); applyPromptVersionFilter(promptId, versionId) }}
               onDeleted={(deletedId) => {
                 query.removeItem(deletedId)
-                setLightboxIndex(null)
+                setLightboxImage(null)
               }}
             />
           )}

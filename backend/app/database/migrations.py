@@ -770,6 +770,38 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE jobs ADD COLUMN series_ref TEXT",
         ),
     ),
+    Migration(
+        migration_id="0025_search_indexes",
+        version="1.5.1",
+        description=(
+            "图库搜索/提示词归属索引：为 Job 快照中的 source_prompt_id、"
+            "source_prompt_version_id 与导入图首个 v1_output 提示词建立表达式索引；"
+            "只新增索引，不改数据。"
+        ),
+        statements=(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_source_prompt "
+            "ON jobs(json_extract(workbench_snapshot_json, '$.source_prompt_id'))",
+            "CREATE INDEX IF NOT EXISTS idx_jobs_source_prompt_version "
+            "ON jobs(json_extract(workbench_snapshot_json, '$.source_prompt_version_id'))",
+            "CREATE INDEX IF NOT EXISTS idx_images_import_prompt "
+            "ON images(json_extract(metadata_json, '$.v1_output.prompts[0].prompt_id')) "
+            "WHERE source = 'import'",
+        ),
+    ),
+    Migration(
+        migration_id="0026_search_multi_prompt_index",
+        version="1.5.2",
+        description=(
+            "导入图多提示词回退索引：只为含多个 v1_output 提示词的导入图建索引，"
+            "搜索时可先 O(1) 判断是否需要展开 json_each；通常为空。"
+        ),
+        statements=(
+            "CREATE INDEX IF NOT EXISTS idx_images_import_multi_prompt "
+            "ON images(json_array_length(json_extract(metadata_json, '$.v1_output.prompts'))) "
+            "WHERE source = 'import' "
+            "AND json_array_length(json_extract(metadata_json, '$.v1_output.prompts')) > 1",
+        ),
+    ),
 )
 
 

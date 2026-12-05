@@ -633,6 +633,11 @@ export interface JobDTO {
   stages: JobStageDTO[]
   idempotent_replay?: boolean | null
   disk_space?: string | null
+  /** 提示词溯源：仅队列 running 摘要携带（解析规则同 QueueJobSummary）；其余端点缺省。 */
+  prompt_name?: string | null
+  prompt_version_no?: number | null
+  prompt_id?: string | null
+  prompt_version_id?: string | null
 }
 
 /** 队列条目轻量摘要（后端 QueueJobSummary）：queued/paused 不再返回完整 JobDTO。 */
@@ -660,6 +665,12 @@ export interface QueueJobSummaryDTO {
   module_id: string | null
   /** 底模文件名（来自 Job workflow 快照；旧后端/旧任务缺省）。 */
   model?: string | null
+  /** 提示词溯源（来自 Job 快照 source_prompt_id/version_id，经服务端校验；旧后端缺省）。 */
+  prompt_name?: string | null
+  prompt_version_no?: number | null
+  /** 仅在版本确实属于该 Prompt 时同时返回；前端据此跳图库版本筛选。 */
+  prompt_id?: string | null
+  prompt_version_id?: string | null
   created_at: string
   started_at: string | null
   updated_at: string
@@ -697,6 +708,9 @@ export interface ImageDTO {
   /** 0024 系列维度（列表接口按 job 回填；其它接口可能缺省） */
   series?: string | null
   series_ref?: string | null
+  /** 列表接口按 job 回填：原任务底模（快照原始文件名）与提交来源（web/resume/agent/doubao） */
+  model?: string | null
+  job_source?: string | null
 }
 
 export interface ImageVersionsDTO {
@@ -885,6 +899,17 @@ export function jobSourceDisplayLabel(source?: string | null): string | null {
   if (value === 'resume') return '续跑'
   if (value === 'agent' || value === 'doubao') return 'AI 提交'
   return value
+}
+
+/** Job.source → 图库提交来源筛选值（agent/doubao 归一为 ai）；未知来源返回 null。 */
+export type JobSourceFilterValue = 'ai' | 'web' | 'resume'
+
+export function jobSourceFilterValue(source?: string | null): JobSourceFilterValue | null {
+  const value = (source ?? '').trim().toLowerCase()
+  if (value === 'agent' || value === 'doubao') return 'ai'
+  if (value === 'web') return 'web'
+  if (value === 'resume') return 'resume'
+  return null
 }
 
 export const HISTORY_BUCKET_LABEL: Record<HistoryBucket, string> = {

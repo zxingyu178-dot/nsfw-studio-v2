@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { Link, MemoryRouter } from 'react-router-dom'
 import SettingsPage from './SettingsPage'
 import { ThemeProvider } from '../../themes/ThemeProvider'
 import type { SystemStatus } from '../../types/workbench'
@@ -52,9 +53,12 @@ function makeStatus(overrides: Partial<SystemStatus> = {}): SystemStatus {
 
 function renderPage() {
   return render(
-    <ThemeProvider>
-      <SettingsPage />
-    </ThemeProvider>,
+    <MemoryRouter initialEntries={['/settings']}>
+      <ThemeProvider>
+        <Link to="/settings?section=runtime">管理手机审核桥</Link>
+        <SettingsPage />
+      </ThemeProvider>
+    </MemoryRouter>,
   )
 }
 
@@ -79,6 +83,14 @@ describe('SettingsPage 设置', () => {
     fireEvent.click(screen.getByRole('button', { name: '关于' }))
     expect(await screen.findByRole('heading', { name: '关于' })).toBeInTheDocument()
     expect(screen.queryByLabelText('深色')).toBeNull()
+  })
+
+  it('已在设置页时仍响应运行与连接的深链接', () => {
+    renderPage()
+    expect(screen.getByRole('heading', { name: '外观' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('link', { name: '管理手机审核桥' }))
+    expect(screen.getByRole('button', { name: '运行与连接' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('heading', { name: '手机审核' })).toBeInTheDocument()
   })
 
   it('点击浅色主题可切换选中', () => {

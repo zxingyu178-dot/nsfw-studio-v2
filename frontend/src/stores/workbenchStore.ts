@@ -258,13 +258,40 @@ export function isImageCapablePrimary(state: WorkbenchState): boolean {
   return primary !== undefined && availableImageModuleIds(state.moduleCatalog).includes(primary)
 }
 
+/** 历史执行身份不得通过默认选择自动迁移。裸 module_id 仍按新建草稿处理。 */
+function hasExecutionIdentity(module: WorkflowModuleRef): boolean {
+  return Boolean(module.module_version || module.provider || module.binding_version || module.workflow_hash || module.binding_hash)
+}
+
+/** 目录只能验证公开身份；双 hash 仍交由后端创建期校验，不在前端猜测。 */
+export function restoredWorkflowBlockReason(state: WorkbenchState): string | undefined {
+  const refs = state.workflowModules
+  if (!refs.some(hasExecutionIdentity)) return undefined
+  for (const [index, ref] of refs.entries()) {
+    const candidate = state.moduleCatalog.find((module) =>
+      module.module_id === ref.module_id &&
+      (!ref.module_version || module.module_version === ref.module_version) &&
+      (!ref.provider || module.provider === ref.provider) &&
+      (!ref.binding_version || module.binding_version === ref.binding_version),
+    )
+    const primaryCandidates = state.mode === 'image'
+      ? imagePrimaryCandidates(state.moduleCatalog)
+      : textPrimaryCandidates(state.moduleCatalog)
+    if (!candidate || !candidate.available || !isReleaseReady(candidate) ||
+        !allowsJobKind(candidate, 'generate') || (index === 0 && !primaryCandidates.includes(candidate))) {
+      return '历史工作流当前不可用，已保留原配置；请选择可用工作流或重置工作台'
+    }
+  }
+  return undefined
+}
+
 /**
  * Task6/Task2：按模式保证 Primary Module 一致性（禁止自相矛盾状态）。
  *
- * - 文生图：primary 必须是**当前可用**的文生图候选（默认值来自服务端 is_default，
+ * - 历史完整/部分执行身份始终保留，不可用时由提交 Gate 阻止；
+ * - 新建文生图：primary 必须是**当前可用**的文生图候选（默认值来自服务端 is_default，
  *   UI 不硬编码 basic_generate）；换模块时丢弃旧身份；
- * - 图片生成：primary 必须是**可用**的图片生成候选；恢复出的完整身份在可用时原样保留，
- *   不可用 / 是文生图模块（历史矛盾数据）时切换到目录中的候选（丢弃旧身份）；
+ * - 无执行身份的图片草稿：primary 自动校正为可用图片生成候选；
  * - 非 Primary 模块（历史 Recipe / Image 恢复的后处理链）**保持原有顺序与完整身份**：
  *   禁止重建裸模块引用，从 History / Recipe / Image 恢复出的
  *   module_version / provider / binding_version / 双 hash / config 必须原样保留；
@@ -279,7 +306,9 @@ function normalizeModules(
   const imageModules = availableImageModuleIds(catalog)
   const textModules = textPrimaryCandidates(catalog)
   let nextPrimary: WorkflowModuleRef | null
-  if (mode === 'text') {
+  if (primary && hasExecutionIdentity(primary)) {
+    nextPrimary = primary // 历史身份仅在用户显式选择新模块时迁移
+  } else if (mode === 'text') {
     const primaryUsable = primary && textModules.some((m) => m.module_id === primary.module_id)
     if (primaryUsable) {
       nextPrimary = primary // 用户已选择/恢复出的文生图身份原样保留

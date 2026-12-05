@@ -132,6 +132,11 @@ class JobResponse(BaseModel):
     stages: list[JobStageResponse]
     idempotent_replay: bool | None = None  # 仅创建响应携带：命中幂等时 True
     disk_space: str | None = None          # 仅创建响应携带：ok | warning
+    # 提示词溯源：队列 running 摘要携带（解析规则同 QueueJobSummary）；其余端点缺省为 null。
+    prompt_name: str | None = None
+    prompt_version_no: int | None = None
+    prompt_id: str | None = None
+    prompt_version_id: str | None = None
 
 
 class JobListResponse(BaseModel):
@@ -172,6 +177,13 @@ class QueueJobSummary(BaseModel):
     module_id: str | None
     # 队列轻量展示用的底模文件名（来自 workflow 快照 config.model；旧任务/无快照为 null）。
     model: str | None = None
+    # 提示词溯源（来自 Job 快照 source_prompt_id/version_id，经服务端校验）；
+    # 文本模式自动建库同样有值，无来源 / 悬空 / 版本跨 Prompt 时为 null。
+    prompt_name: str | None = None
+    prompt_version_no: int | None = None
+    # 仅在版本确实属于该 Prompt 时同时返回两个 ID；前端据此跳转图库版本筛选。
+    prompt_id: str | None = None
+    prompt_version_id: str | None = None
     created_at: str
     started_at: str | None
     updated_at: str
@@ -265,7 +277,10 @@ def _queue_model(job: Job) -> str | None:
     return snapshot_model(job.workflow_snapshot_json)
 
 
-def queue_job_summary(job: Job) -> QueueJobSummary:
+def queue_job_summary(
+    job: Job, prompt_name: str | None = None, prompt_version_no: int | None = None,
+    prompt_id: str | None = None, prompt_version_id: str | None = None,
+) -> QueueJobSummary:
     return QueueJobSummary(
         id=job.id, status=job.status, job_kind=job.job_kind, source=job.source,
         positive_prompt_snapshot=(job.positive_prompt_snapshot or "")[:120],
@@ -274,6 +289,8 @@ def queue_job_summary(job: Job) -> QueueJobSummary:
         pause_requested=job.pause_requested, cancel_requested=job.cancel_requested,
         error_type=job.error_type, error_message=job.error_message,
         module_id=job.module_id, model=_queue_model(job),
+        prompt_name=prompt_name, prompt_version_no=prompt_version_no,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
         created_at=job.created_at, started_at=job.started_at,
         updated_at=job.updated_at,
         stages=[
@@ -286,7 +303,15 @@ def queue_job_summary(job: Job) -> QueueJobSummary:
     )
 
 
-def job_response(job: Job, items: list[JobItem] | None = None) -> JobResponse:
+def job_response(
+    job: Job,
+    items: list[JobItem] | None = None,
+    *,
+    prompt_name: str | None = None,
+    prompt_version_no: int | None = None,
+    prompt_id: str | None = None,
+    prompt_version_id: str | None = None,
+) -> JobResponse:
     return JobResponse(
         id=job.id, source=job.source, client_request_id=job.client_request_id,
         series=job.series, series_ref=job.series_ref, status=job.status,
@@ -310,4 +335,6 @@ def job_response(job: Job, items: list[JobItem] | None = None) -> JobResponse:
         updated_at=job.updated_at,
         items=[job_item_response(item) for item in (items if items is not None else job.items)],
         stages=[job_stage_response(stage) for stage in job.stages],
+        prompt_name=prompt_name, prompt_version_no=prompt_version_no,
+        prompt_id=prompt_id, prompt_version_id=prompt_version_id,
     )

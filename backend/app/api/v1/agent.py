@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import threading
@@ -22,7 +23,7 @@ import uuid
 from collections import deque
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_session
@@ -37,7 +38,7 @@ from app.core.errors import (
 )
 from app.engine.base import EngineBindingRef
 from app.engine.release import ensure_modules_released
-from app.models import Job
+from app.models import Job, Prompt, PromptVersion
 from app.models.job import JOB_STATUSES
 from app.schemas.agent import AGENT_DEFAULT_NEGATIVE_PROMPT, AgentJobRequest
 from app.schemas.job import JobResponse, job_response
@@ -45,6 +46,7 @@ from app.schemas.workbench import WorkbenchSnapshotModel
 from app.services import agent_service, job_service, prompt_service
 from app.services.lora_validation_service import validate_task_loras
 from app.services.model_registry_service import ModelRegistryService
+from app.services.prompt_composer import compose_structured
 from app.services.runtime_preflight_service import run_preflight
 
 router = APIRouter(tags=["agent"])
@@ -53,6 +55,41 @@ _RATE_BUCKETS: dict[str, deque[float]] = {}
 _RATE_LOCK = threading.Lock()
 _RATE_WINDOW_SECONDS = 60.0
 _DEFAULT_RATE_LIMIT = 30
+_AGENT_PROMPT_PREVIEW_LIMIT = 120
+
+
+def _agent_preview(raw: str | None) -> str | None:
+    """提示词发现用的只读预览：压平空白并截断；空内容返回 None。"""
+    text = " ".join((raw or "").split())
+    if not text:
+        return None
+    if len(text) <= _AGENT_PROMPT_PREVIEW_LIMIT:
+        return text
+    return text[:_AGENT_PROMPT_PREVIEW_LIMIT].rstrip() + "…"
+
+
+def _agent_version_positive_preview(version: PromptVersion) -> str | None:
+    """与提交时同口径：结构化版本先合成正向文本，再生成预览。"""
+    if version.mode == "structured":
+        try:
+            structured = json.loads(version.structured_json or "{}")
+        except (TypeError, ValueError):
+            structured = {}
+        return _agent_preview(compose_structured(structured if isinstance(structured, dict) else {}))
+    return _agent_preview(version.positive_prompt)
+
+
+def _agent_version_payload(
+    version: PromptVersion, *, current_version_id: str | None,
+) -> dict:
+    return {
+        "prompt_version_id": version.id,
+        "version_no": version.version_no,
+        "mode": version.mode,
+        "is_current": version.id == current_version_id,
+        "positive_preview": _agent_version_positive_preview(version),
+        "created_at": version.created_at,
+    }
 
 
 def _agent_config(request: Request) -> tuple[str, int]:
@@ -105,6 +142,83 @@ def _resolve_default_checkpoint(settings: Settings, primary: dict) -> str | None
     return agent_service.resolve_default_checkpoint(settings, primary)
 
 
+def _resolve_prompt_reference(
+    session: Session, prompt_id: str, version_id: str | None,
+) -> tuple[Prompt, PromptVersion, str]:
+    """AI 按引用提交：返回 (prompt, version, 合成后的正向文本)。
+
+    引用模式由服务端读取版本内容，保证图片溯源与提示词库完全一致；不按文本匹配。
+    """
+    prompt = session.get(Prompt, prompt_id)
+    if prompt is None:
+        raise UnprocessableError("提示词不存在", code="AGENT_PROMPT_NOT_FOUND")
+    if prompt.archived:
+        raise UnprocessableError("提示词已归档，不能用于新任务", code="AGENT_PROMPT_ARCHIVED")
+    if version_id:
+        version = session.get(PromptVersion, version_id)
+        if version is None or version.prompt_id != prompt.id:
+            raise UnprocessableError(
+                "提示词版本不存在或不属于该提示词",
+                code="AGENT_PROMPT_VERSION_NOT_FOUND",
+            )
+    else:
+        version = (
+            session.get(PromptVersion, prompt.current_version_id)
+            if prompt.current_version_id else None
+        )
+        if version is None:
+            raise UnprocessableError("提示词没有可用版本", code="AGENT_PROMPT_VERSION_MISSING")
+    if version.mode == "structured":
+        try:
+            structured = json.loads(version.structured_json or "{}")
+        except (TypeError, ValueError):
+            structured = {}
+        positive = compose_structured(structured if isinstance(structured, dict) else {})
+    else:
+        positive = version.positive_prompt or ""
+    if not positive.strip():
+        raise UnprocessableError("提示词版本内容为空", code="AGENT_PROMPT_EMPTY")
+    return prompt, version, positive
+
+
+@router.get(
+    "/agent/openapi.json",
+    summary="Agent 专用 OpenAPI 子集（Bearer，仅 /api/v1/agent/*）",
+)
+def agent_openapi(request: Request) -> dict:
+    """只暴露 Agent 端点，避免 AI 读取包含内部管理接口的全量 OpenAPI。"""
+    _require_token(request)
+    schema = request.app.openapi()
+    paths = {
+        path: operation
+        for path, operation in (schema.get("paths") or {}).items()
+        if path.startswith("/api/v1/agent")
+    }
+    for path_item in paths.values():
+        if not isinstance(path_item, dict):
+            continue
+        for operation in path_item.values():
+            if isinstance(operation, dict):
+                operation["security"] = [{"bearerAuth": []}]
+    components = dict(schema.get("components") or {})
+    components["securitySchemes"] = {
+        "bearerAuth": {"type": "http", "scheme": "bearer"},
+    }
+    return {
+        "openapi": schema.get("openapi"),
+        "info": {
+            "title": "NSFW Studio Agent API",
+            "version": getattr(request.app, "version", "1.0.0"),
+            "description": (
+                "仅包含 /api/v1/agent/* 只读与提交端点；Bearer token 由 agent.token 配置，"
+                "Studio 默认只监听 127.0.0.1。"
+            ),
+        },
+        "paths": paths,
+        "components": components,
+    }
+
+
 @router.get(
     "/agent/capabilities",
     summary="Agent/AI 能力发现：模块、底模、LoRA 与参数边界",
@@ -136,11 +250,52 @@ def agent_capabilities(request: Request) -> dict:
         installed_catalog.get(default_model, {}).get("recommended_sampling")
         if default_model else None
     )
+    # 面向 AI 的扁平工作流投影：只保留选择所需的身份、可用/放行与可配置参数，
+    # 避免 AI 解析 UI 专用的 modules 全量能力字段。
+    workflows = [
+        {
+            "module_id": module.get("module_id"),
+            "module_version": module.get("module_version"),
+            "provider": module.get("provider"),
+            "binding_version": module.get("binding_version"),
+            "title": module.get("title"),
+            "is_default": bool(module.get("is_default")),
+            "available": bool(module.get("available")),
+            "ready_to_run": bool((module.get("release_status") or {}).get("ready_to_run")),
+            # 与提交校验同一口径：文生图 + 不需要输入图片 + 允许 generate。
+            "agent_submittable": (
+                module.get("is_generative") is True
+                and module.get("input_required") is not True
+                and "generate" in (module.get("allowed_job_kinds") or [])
+            ),
+            "configurable_parameters": [
+                item.get("name")
+                for item in (module.get("parameters") or [])
+                if item.get("configurable")
+            ],
+        }
+        for module in modules
+    ]
     return {
         "default_module_id": engine_cfg.get("module_id"),
         "default_model": default_model,
         "default_sampling_profile": default_profile,
         "default_negative_prompt": AGENT_DEFAULT_NEGATIVE_PROMPT,
+        # AI 选择工作流的扁平清单：available / ready_to_run / agent_submittable 一目了然。
+        "workflows": workflows,
+        # AI 可按提示词库版本直接提交，避免文本漂移与重复建库。
+        "prompt_reference": {
+            "supported": True,
+            "fields": ["prompt_id", "prompt_version_id"],
+            "mode": "prompt 与 prompt_id 二选一；引用时服务端读取版本正向/负向内容",
+            # 只读发现端点：AI 不必把提示词 ID 硬编码在提示词里。
+            "discovery": {
+                "list": "/api/v1/agent/prompts",
+                "versions": "/api/v1/agent/prompts/{prompt_id}/versions",
+                "list_default_limit": 20,
+                "list_max_limit": 50,
+            },
+        },
         "modules": modules,
         "models": models,
         "model_catalog": installed_catalog,
@@ -157,6 +312,15 @@ def agent_capabilities(request: Request) -> dict:
             "list": "/api/v1/agent/jobs",
             "list_default_limit": 20,
             "list_max_limit": 50,
+            # 列表可按提示词 / 版本对账；版本必须与 prompt_id 一起使用。
+            "filters": ["status", "prompt_id", "prompt_version_id"],
+        },
+        # 机器可读规范：只含 Agent 端点，带 Bearer 安全方案，供客户端生成/校验。
+        "openapi": {
+            "path": "/api/v1/agent/openapi.json",
+            "format": "OpenAPI 3",
+            "auth": "Bearer",
+            "scope": "/api/v1/agent/*",
         },
         "limits": {
             "width": {"min": 64, "max": 4096},
@@ -167,6 +331,87 @@ def agent_capabilities(request: Request) -> dict:
             "cfg": {"min": 1.0, "max": 20.0},
             "denoise": {"min": 0.0, "max": 1.0},
         },
+    }
+
+
+@router.get(
+    "/agent/prompts",
+    summary="Agent 提示词发现：搜索提示词并返回当前版本（Bearer token；只读）",
+)
+def list_agent_prompts(
+    request: Request,
+    search: str | None = Query(default=None, max_length=200, description="按名称或正向内容模糊搜索"),
+    include_archived: bool = Query(default=False, description="true=同时包含已归档提示词"),
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> dict:
+    """供 AI 在按引用提交前发现 `prompt_id` / `prompt_version_id`。
+
+    只返回展示所需字段与正向预览，不暴露文件路径 / 负向全文；
+    已归档提示词默认隐藏，但仍可通过 `include_archived=true` 查看历史。
+    """
+    _require_token(request)
+    prompts, total = prompt_service.list_prompts(
+        session, search=search, archived=None if include_archived else False,
+        limit=limit, offset=offset,
+    )
+    version_ids = [p.current_version_id for p in prompts if p.current_version_id]
+    versions = {
+        version.id: version
+        for version in session.scalars(
+            select(PromptVersion).where(PromptVersion.id.in_(version_ids))
+        )
+    } if version_ids else {}
+    items = []
+    for prompt in prompts:
+        current = versions.get(prompt.current_version_id or "")
+        items.append({
+            "prompt_id": prompt.id,
+            "name": prompt.name,
+            "archived": bool(prompt.archived),
+            "status": prompt.status,
+            "updated_at": prompt.updated_at,
+            "current_version": (
+                _agent_version_payload(current, current_version_id=current.id)
+                if current is not None else None
+            ),
+        })
+    return {
+        "items": items, "count": len(items), "total": int(total),
+        "limit": limit, "offset": offset,
+        "has_more": offset + len(items) < int(total),
+    }
+
+
+@router.get(
+    "/agent/prompts/{prompt_id}/versions",
+    summary="Agent 提示词版本发现：按最新在前返回版本与预览（Bearer token；只读）",
+)
+def list_agent_prompt_versions(
+    request: Request,
+    prompt_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> dict:
+    """版本按 `version_no` 倒序；`is_current` 标记当前版本，供 AI 决定省略版本还是锁定历史版本。"""
+    _require_token(request)
+    prompt = prompt_service.get_prompt(session, prompt_id)
+    versions = prompt_service.list_versions(session, prompt_id)
+    page = versions[offset:offset + limit]
+    return {
+        "prompt_id": prompt.id,
+        "name": prompt.name,
+        "archived": bool(prompt.archived),
+        "current_version_id": prompt.current_version_id,
+        "items": [
+            _agent_version_payload(version, current_version_id=prompt.current_version_id)
+            for version in page
+        ],
+        "count": len(page), "total": len(versions),
+        "limit": limit, "offset": offset,
+        "has_more": offset + len(page) < len(versions),
     }
 
 
@@ -308,6 +553,22 @@ def submit_agent_job(
                     details={"model": body.model},
                 )
 
+    # 引用模式先解析：无效 Prompt / 版本在环境预检前失败，避免无谓的引擎探测。
+    prompt_text = body.prompt or ""
+    prompt_ref: tuple[str, str] | None = None
+    if body.prompt_id is not None:
+        prompt, version, prompt_text = _resolve_prompt_reference(
+            session, body.prompt_id, body.prompt_version_id,
+        )
+        prompt_ref = (prompt.id, version.id)
+        negative_prompt = version.negative_prompt or ""
+    else:
+        negative_prompt = (
+            body.negative_prompt
+            if body.negative_prompt is not None
+            else AGENT_DEFAULT_NEGATIVE_PROMPT
+        )
+
     ensure_modules_released(workflow_modules)
     validate_task_loras(request.app.state.adapter, workflow_modules)
     agent_service.validate_agent_primary(settings, workflow_modules)
@@ -315,11 +576,6 @@ def submit_agent_job(
     preflight = run_preflight(settings, request.app.state.adapter, workflow_modules)
 
     # 快照必须记录最终实际使用的模块身份（不能记录空的默认选择）。
-    negative_prompt = (
-        body.negative_prompt
-        if body.negative_prompt is not None
-        else AGENT_DEFAULT_NEGATIVE_PROMPT
-    )
     snapshot_modules = [
         {
             "module_id": module.get("module_id"),
@@ -334,7 +590,7 @@ def submit_agent_job(
     ]
     snapshot_model = WorkbenchSnapshotModel(
         prompt_mode="full",
-        full_prompt=body.prompt,
+        full_prompt=prompt_text,
         negative_prompt=negative_prompt,
         generation_mode="text",
         width=body.width,
@@ -345,6 +601,9 @@ def submit_agent_job(
         workflow_modules=snapshot_modules,
     )
     snapshot = snapshot_model.model_dump()
+    if prompt_ref is not None:
+        # 引用模式：显式来源跳过 attach_ai_prompt 的自动建库，保证不产生重复 Prompt。
+        snapshot["source_prompt_id"], snapshot["source_prompt_version_id"] = prompt_ref
     # W1.2.1：Prompt 与 Job 同一事务；此处只 flush（commit=False），
     # 由 JobService 创建成功后统一提交；任何失败由下方 rollback。
     prompt_service.attach_ai_prompt(session, snapshot, commit=False)
@@ -376,12 +635,16 @@ def submit_agent_job(
 def list_agent_jobs(
     request: Request,
     status: str | None = Query(default=None),
+    prompt_id: str | None = Query(default=None, min_length=1, max_length=64),
+    prompt_version_id: str | None = Query(default=None, min_length=1, max_length=64),
     limit: int = Query(default=20, ge=1, le=50),
     session: Session = Depends(get_session),
 ) -> dict:
     """只列 `source=agent` 的最近任务，按创建时间倒序；用于 AI 重启后对账 / 找回任务号。
 
-    返回项与 `GET /agent/jobs/{job_id}` 完全同构；`has_more` 表示还有更早的任务。
+    支持按 Job 快照的提示词归属过滤（prompt_id 必填；prompt_version_id 需与 prompt_id
+    一起使用），AI 可精确取回某个提示词版本的全部提交。返回项与
+    `GET /agent/jobs/{job_id}` 完全同构；`has_more` 表示还有更早的任务。
     """
     _require_token(request)
     if status is not None and status not in JOB_STATUSES:
@@ -390,9 +653,23 @@ def list_agent_jobs(
             code="AGENT_JOB_STATUS_INVALID",
             details={"status": status, "allowed": list(JOB_STATUSES)},
         )
+    if prompt_version_id is not None and prompt_id is None:
+        raise UnprocessableError(
+            "prompt_version_id 必须与 prompt_id 一起使用",
+            code="AGENT_PROMPT_VERSION_REQUIRES_ID",
+        )
     statement = select(Job).where(Job.source == "agent").options(selectinload(Job.items))
     if status is not None:
         statement = statement.where(Job.status == status)
+    if prompt_id is not None:
+        statement = statement.where(
+            func.json_extract(Job.workbench_snapshot_json, "$.source_prompt_id") == prompt_id
+        )
+    if prompt_version_id is not None:
+        statement = statement.where(
+            func.json_extract(Job.workbench_snapshot_json, "$.source_prompt_version_id")
+            == prompt_version_id
+        )
     jobs = list(session.scalars(
         statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit + 1)
     ))
@@ -403,6 +680,8 @@ def list_agent_jobs(
         "count": len(jobs),
         "limit": limit,
         "status": status,
+        "prompt_id": prompt_id,
+        "prompt_version_id": prompt_version_id,
         "has_more": has_more,
     }
 

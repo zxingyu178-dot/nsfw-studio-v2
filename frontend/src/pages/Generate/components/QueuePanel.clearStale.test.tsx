@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 
 // ===== Mock jobStore =====
 const mockUseJobStore = vi.fn()
@@ -43,7 +44,8 @@ beforeEach(() => {
 
 describe('QueuePanel AI 来源标识', () => {
   it('Agent 提交显示“AI 提交”，Web 任务不显示', () => {
-    const queueJob = (id: string, source: string, model: string | null = null) => ({
+    const queueJob = (id: string, source: string, model: string | null = null,
+      prompt: { name?: string; versionNo?: number; promptId?: string; versionId?: string } = {}) => ({
       id,
       status: 'QUEUED',
       job_kind: 'generate',
@@ -58,6 +60,10 @@ describe('QueuePanel AI 来源标识', () => {
       error_message: null,
       module_id: 'anime_generate',
       model,
+      prompt_name: prompt.name ?? null,
+      prompt_version_no: prompt.versionNo ?? null,
+      prompt_id: prompt.promptId ?? null,
+      prompt_version_id: prompt.versionId ?? null,
       created_at: '',
       started_at: null,
       updated_at: '',
@@ -68,17 +74,30 @@ describe('QueuePanel AI 来源标识', () => {
       queue: {
         worker: { running: false, queue_paused: false, queue_paused_reason: null },
         running: null,
-        queued: [queueJob('job_agent', 'agent', 'NoobAI-XL-v1.1.safetensors'), queueJob('job_web', 'web')],
+        queued: [
+          queueJob('job_agent', 'agent', 'NoobAI-XL-v1.1.safetensors',
+            { name: 'sunflower field', versionNo: 1, promptId: 'prm_1', versionId: 'prmv_1' }),
+          queueJob('job_web', 'web'),
+          queueJob('job_name_only', 'agent', null, { name: 'legacy name' }),
+        ],
         paused: [],
       },
     })
-    render(<QueuePanel />)
-    expect(screen.getAllByText('AI 提交')).toHaveLength(1)
+    render(<MemoryRouter><QueuePanel /></MemoryRouter>)
+    expect(screen.getAllByText('AI 提交')).toHaveLength(2)
     expect(screen.getByText('prompt-job_agent')).toBeInTheDocument()
     expect(screen.getByText('prompt-job_web')).toBeInTheDocument()
+    // 引用提示词库版本的任务显示可读溯源；精确有效时链接到该版本图库。
+    expect(screen.getByText('提示词 sunflower field · 第 1 版')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '提示词 sunflower field · 第 1 版' }))
+      .toHaveAttribute('href', '/gallery?prompt=prm_1&prompt_version=prmv_1')
+    // 只有名称（无有效版本 ID）时保持纯文本，不做不可靠跳转。
+    expect(screen.getByText('提示词 legacy name')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '提示词 legacy name' })).toBeNull()
+    expect(screen.queryByText(/提示词 undefined|提示词 null/)).toBeNull()
     // 队列行显示底模短名与中文工作流名；没有模型的任务不出现 null / undefined。
     expect(screen.getByText(/NoobAI-XL-v1\.1 · 1 张/)).toBeInTheDocument()
-    expect(screen.getAllByText(/动漫生成/)).toHaveLength(2)
+    expect(screen.getAllByText(/动漫生成/)).toHaveLength(3)
     expect(screen.queryByText(/undefined|null/)).toBeNull()
   })
 })

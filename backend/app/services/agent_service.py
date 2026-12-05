@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.core.config import Settings
@@ -153,6 +154,24 @@ def fill_default_checkpoint(settings: Settings, adapter: Any, modules: list[dict
             module["config"] = config
 
 
+def _prompt_reference_from_snapshot(raw: str | None) -> dict[str, str | None] | None:
+    """任务快照里的提示词来源（提交时已校验）；无显式来源返回 None。"""
+    try:
+        snapshot = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(snapshot, dict):
+        return None
+    prompt_id = snapshot.get("source_prompt_id")
+    if not isinstance(prompt_id, str) or not prompt_id:
+        return None
+    version_id = snapshot.get("source_prompt_version_id")
+    return {
+        "prompt_id": prompt_id,
+        "prompt_version_id": version_id if isinstance(version_id, str) and version_id else None,
+    }
+
+
 def job_status_payload(job: Any) -> dict[str, Any]:
     """Agent 轮询用的轻量任务进度：只读、稳定字段，避免每几秒拉完整 JobResponse。
 
@@ -173,6 +192,7 @@ def job_status_payload(job: Any) -> dict[str, Any]:
         "source": job.source,
         "module_id": job.module_id,
         "model": snapshot_model(job.workflow_snapshot_json),
+        "prompt_reference": _prompt_reference_from_snapshot(job.workbench_snapshot_json),
         "requested_count": job.requested_count,
         "completed_count": job.completed_count,
         "failed_count": sum(1 for item in items if item.status == "FAILED"),
